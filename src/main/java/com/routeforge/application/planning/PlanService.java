@@ -3,6 +3,7 @@ package com.routeforge.application.planning;
 import com.routeforge.domain.plan.PlanAddress;
 import com.routeforge.domain.plan.PlanContent;
 import com.routeforge.domain.routing.TravelMatrix;
+import com.routeforge.optimization.OptimizationResult;
 import com.routeforge.optimization.RouteOptimizer;
 import com.routeforge.persistence.entity.PlanEntity;
 import com.routeforge.persistence.repository.PlanRepository;
@@ -21,10 +22,12 @@ import java.util.UUID;
 @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class PlanService {
     private final PlanRepository plans;
+    private final AddressConfirmationService addresses;
     private final RouteOptimizer optimizer = new RouteOptimizer();
 
-    public PlanService(PlanRepository plans) {
+    public PlanService(PlanRepository plans, AddressConfirmationService addresses) {
         this.plans = plans;
+        this.addresses = addresses;
     }
 
     public List<SavedPlan> list() {
@@ -39,13 +42,15 @@ public class PlanService {
 
     @Transactional
     public SavedPlan create(PlanContent content) {
+        addresses.requireNewLocationsConfirmed(content, null);
         return plans.save(new PlanEntity(content, now())).toDomain();
     }
 
     @Transactional
     public SavedPlan update(UUID id, PlanContent content) {
         PlanEntity entity = getForUpdate(id);
-        readPlan(entity);
+        SavedPlan previous = readPlan(entity);
+        addresses.requireNewLocationsConfirmed(content, previous.content());
         entity.update(content, now());
         return entity.toDomain();
     }
@@ -60,18 +65,47 @@ public class PlanService {
                               String matrixSource, Instant matrixRetrievedAt) {
         PlanEntity entity = getForUpdate(id);
         SavedPlan plan = readPlan(entity);
-        if (routingRevision != plan.routingRevision()) {
-            throw new PlanFailure(PlanFailure.Kind.STALE_MATRIX,
-                    "Routing inputs changed. Reload the plan and supply a matrix for the current routing revision.");
-        }
+        checkRoutingRevision(plan, routingRevision);
+        return saveEstimate(entity, plan, calculate(plan, matrix), matrixSource, matrixRetrievedAt);
+    }
+
+    OptimizationResult calculate(SavedPlan plan, TravelMatrix matrix) {
         Objects.requireNonNull(matrix, "Travel matrix is required");
-        String source = PlanAddress.requiredText(matrixSource, "Matrix source", 120);
         PlanContent content = plan.content();
-        Instant retrievedAt = matrixRetrievedAt == null ? null : matrixRetrievedAt.truncatedTo(ChronoUnit.MILLIS);
         try {
-            var result = optimizer.optimize(plan.depotId(), content.stops().stream().map(PlanContent.Stop::id).toList(),
+            return optimizer.optimize(plan.depotId(), content.stops().stream().map(PlanContent.Stop::id).toList(),
                     content.drivers().stream().map(PlanContent.Driver::id).toList(), matrix);
-            entity.saveOptimization(new SavedPlan.Estimate(source, retrievedAt, now(), result));
+        } catch (ArithmeticException error) {
+            throw new IllegalArgumentException("Travel estimates are too large to calculate", error);
+        }
+    }
+
+    @Transactional
+    public SavedPlan savePreparedOptimization(UUID id, long routingRevision, OptimizationResult result,
+                                             String matrixSource, Instant matrixRetrievedAt) {
+        PlanEntity entity = getForUpdate(id);
+        SavedPlan plan = readPlan(entity);
+        checkRoutingRevision(plan, routingRevision);
+        return saveEstimate(entity, plan, result, matrixSource, matrixRetrievedAt);
+    }
+
+    static void checkRoutingRevision(SavedPlan plan, long expectedRevision) {
+        if (expectedRevision != plan.routingRevision()) {
+            throw new PlanFailure(PlanFailure.Kind.STALE_MATRIX,
+                    "Routing inputs changed. Reload the plan and optimize the current addresses and drivers.");
+        }
+    }
+
+    private SavedPlan saveEstimate(PlanEntity entity, SavedPlan plan, OptimizationResult result,
+                                   String matrixSource, Instant matrixRetrievedAt) {
+        String source = PlanAddress.requiredText(matrixSource, "Matrix source", 120);
+        Instant retrievedAt = matrixRetrievedAt == null ? null : matrixRetrievedAt.truncatedTo(ChronoUnit.MILLIS);
+        Instant calculatedAt = now();
+        if (plan.optimization() != null && !calculatedAt.isAfter(plan.optimization().calculatedAt())) {
+            calculatedAt = plan.optimization().calculatedAt().plusMillis(1);
+        }
+        try {
+            entity.saveOptimization(new SavedPlan.Estimate(source, retrievedAt, calculatedAt, result));
         } catch (ArithmeticException error) {
             throw new IllegalArgumentException("Travel estimates are too large to save", error);
         }

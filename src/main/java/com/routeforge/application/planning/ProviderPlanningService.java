@@ -1,0 +1,166 @@
+package com.routeforge.application.planning;
+
+import com.routeforge.domain.plan.PlanAddress;
+import com.routeforge.domain.plan.PlanContent;
+import com.routeforge.domain.routing.DriverRoute;
+import com.routeforge.domain.routing.FleetRoutes;
+import com.routeforge.domain.routing.TravelMatrix;
+import com.routeforge.provider.GeoPoint;
+import com.routeforge.provider.GeographyException;
+import com.routeforge.provider.GeographyProvider;
+import com.routeforge.provider.RoutingLocation;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+
+/** Calls external services on immutable plan snapshots, outside database write transactions. */
+@Service
+public class ProviderPlanningService {
+    private final PlanService plans;
+    private final GeographyProvider provider;
+    private final boolean reuseProviderResponses;
+    private final RecentValues<List<RoutingLocation>, MatrixSnapshot> matrices =
+            new RecentValues<>(16, Duration.ofMinutes(10), Clock.systemUTC());
+    private final RecentValues<List<GeoPoint>, List<GeoPoint>> roadShapes =
+            new RecentValues<>(64, Duration.ofMinutes(10), Clock.systemUTC());
+
+    public ProviderPlanningService(PlanService plans, GeographyProvider provider,
+                                   @Value("${routeforge.geography.reuse-provider-responses:false}") boolean reuseProviderResponses) {
+        this.plans = plans;
+        this.provider = provider;
+        this.reuseProviderResponses = reuseProviderResponses;
+    }
+
+    public GeographicEstimate optimize(UUID id, long routingRevision) {
+        SavedPlan snapshot = current(id, routingRevision);
+        List<RoutingLocation> locations = locations(snapshot);
+        requireProvider();
+        MatrixSnapshot matrix = matrix(locations);
+        var result = plans.calculate(snapshot, matrix.costs());
+        List<DriverGeometry> geometry = geometry(result.proposed(), locations);
+        SavedPlan saved = plans.savePreparedOptimization(id, routingRevision, result, provider.name(), matrix.retrievedAt());
+        return new GeographicEstimate(saved, geometry);
+    }
+
+    public List<DriverGeometry> savedGeometry(UUID id, long routingRevision, Instant calculatedAt) {
+        SavedPlan snapshot = current(id, routingRevision);
+        if (calculatedAt != null && (snapshot.optimization() == null
+                || !calculatedAt.equals(snapshot.optimization().calculatedAt()))) {
+            throw staleGeometry();
+        }
+        if (snapshot.optimization() == null) {
+            throw new PlanFailure(PlanFailure.Kind.OPTIMIZATION_MISSING, "Optimize this plan before viewing its route lines.");
+        }
+        List<RoutingLocation> locations = locations(snapshot);
+        requireProvider();
+        List<DriverGeometry> geometry = geometry(snapshot.optimization().result().proposed(), locations);
+        SavedPlan latest = current(id, routingRevision);
+        if (!Objects.equals(snapshot.optimization(), latest.optimization())) {
+            throw staleGeometry();
+        }
+        return geometry;
+    }
+
+    private SavedPlan current(UUID id, long routingRevision) {
+        SavedPlan plan = plans.get(id);
+        PlanService.checkRoutingRevision(plan, routingRevision);
+        return plan;
+    }
+
+    private static PlanFailure staleGeometry() {
+        return new PlanFailure(PlanFailure.Kind.STALE_MATRIX, "The saved route result changed. Reload the plan.");
+    }
+
+    private List<RoutingLocation> locations(SavedPlan plan) {
+        List<RoutingLocation> locations = new ArrayList<>();
+        locations.add(new RoutingLocation(plan.depotId(), point(plan.content().depot(), "the depot")));
+        List<PlanContent.Stop> stops = plan.content().stops();
+        for (int i = 0; i < stops.size(); i++) {
+            PlanContent.Stop stop = stops.get(i);
+            locations.add(new RoutingLocation(stop.id(), point(stop.location(), "stop " + (i + 1))));
+        }
+        return List.copyOf(locations);
+    }
+
+    private GeoPoint point(PlanAddress address, String role) {
+        if (address.latitude() == null || address.longitude() == null
+                || !provider.name().equalsIgnoreCase(address.provider())) {
+            throw new IllegalArgumentException("Look up and confirm " + role + " before calculating road routes.");
+        }
+        return new GeoPoint(address.latitude(), address.longitude());
+    }
+
+    private MatrixSnapshot matrix(List<RoutingLocation> locations) {
+        MatrixSnapshot cached = reuseProviderResponses ? matrices.get(locations) : null;
+        if (cached != null) {
+            return cached;
+        }
+        var snapshot = new MatrixSnapshot(provider.matrix(locations), Instant.now());
+        if (reuseProviderResponses) {
+            matrices.put(locations, snapshot);
+        }
+        return snapshot;
+    }
+
+    private List<DriverGeometry> geometry(FleetRoutes fleet, List<RoutingLocation> locations) {
+        Map<UUID, GeoPoint> points = new HashMap<>();
+        for (RoutingLocation location : locations) {
+            points.put(location.id(), location.point());
+        }
+        return fleet.routes().stream().filter(route -> !route.stopIds().isEmpty())
+                .map(route -> new DriverGeometry(route.driverId(), roadShape(waypoints(route, points))))
+                .toList();
+    }
+
+    private static List<GeoPoint> waypoints(DriverRoute route, Map<UUID, GeoPoint> points) {
+        List<GeoPoint> waypoints = new ArrayList<>();
+        waypoints.add(points.get(route.startLocationId()));
+        for (UUID stopId : route.stopIds()) {
+            waypoints.add(points.get(stopId));
+        }
+        waypoints.add(points.get(route.depotId()));
+        return List.copyOf(waypoints);
+    }
+
+    private List<GeoPoint> roadShape(List<GeoPoint> waypoints) {
+        List<GeoPoint> cached = reuseProviderResponses ? roadShapes.get(waypoints) : null;
+        if (cached != null) {
+            return cached;
+        }
+        List<GeoPoint> coordinates = List.copyOf(provider.directions(waypoints));
+        if (coordinates.size() < 2) {
+            throw new GeographyException(GeographyException.Kind.INVALID_RESPONSE,
+                    "The routing service did not return a drawable road route. Retry optimization.");
+        }
+        if (reuseProviderResponses) {
+            roadShapes.put(waypoints, coordinates);
+        }
+        return coordinates;
+    }
+
+    private void requireProvider() {
+        if (!provider.configured()) {
+            throw missingCredentials();
+        }
+    }
+
+    static GeographyException missingCredentials() {
+        return new GeographyException(GeographyException.Kind.NOT_CONFIGURED,
+                "The routing service is not configured. Set the server's routing API key and restart RouteForge.");
+    }
+
+    public record GeographicEstimate(SavedPlan plan, List<DriverGeometry> geometry) {}
+
+    public record DriverGeometry(UUID driverId, List<GeoPoint> coordinates) {}
+
+    private record MatrixSnapshot(TravelMatrix costs, Instant retrievedAt) {}
+}

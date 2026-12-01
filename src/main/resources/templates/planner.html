@@ -1,0 +1,218 @@
+<!doctype html>
+<html lang="en" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <meta name="referrer" content="strict-origin-when-cross-origin">
+    <meta name="theme-color" content="#13253e">
+    <title>Route Planner · RouteForge</title>
+    <link rel="icon" type="image/svg+xml" href="/img/routeforge.svg" th:href="@{/img/routeforge.svg}">
+    <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" th:href="@{/vendor/leaflet/leaflet.css}">
+    <link rel="stylesheet" href="/css/planner.css" th:href="@{/css/planner.css}">
+    <script defer src="/vendor/leaflet/leaflet.js" th:src="@{/vendor/leaflet/leaflet.js}"></script>
+    <script type="module" src="/js/planner.js" th:src="@{/js/planner.js}"></script>
+</head>
+<body data-api-base="/api" th:attr="data-api-base=@{/api}">
+<a class="skip-link" href="#planner">Skip to Planner</a>
+<header class="topbar">
+    <a class="brand" href="/" th:href="@{/}" aria-label="RouteForge home">
+        <img width="34" height="34" src="/img/routeforge.svg" th:src="@{/img/routeforge.svg}" alt="">
+        <span>Route<span class="brand-accent">Forge</span></span>
+    </a>
+    <nav aria-label="Workspace modes" class="topbar-nav">
+        <a class="mode is-current" href="/planner" th:href="@{/planner}" aria-current="page"
+           data-keep-workspace><span data-icon="map" aria-hidden="true"></span> Planner</a>
+        <span class="mode is-unavailable" aria-disabled="true" title="Simulation will be available in a later phase">
+            <span data-icon="clock" aria-hidden="true"></span> Simulation
+        </span>
+    </nav>
+    <div class="connection" id="connection" data-state="checking" role="status">
+        <i aria-hidden="true"></i><span id="connection-text">Checking routing</span>
+    </div>
+</header>
+
+<main class="workspace" id="planner">
+    <header class="workspace-header">
+        <div>
+            <h1>Route Planner</h1>
+            <p>Organize deliveries and build road routes for your fleet.</p>
+        </div>
+        <div class="workspace-actions">
+            <button type="button" id="open-saved" class="button button-plain">
+                <span data-icon="folder" aria-hidden="true"></span> Saved plans
+            </button>
+            <button type="button" id="new-plan" class="button button-plain">
+                <span data-icon="plus" aria-hidden="true"></span> New plan
+            </button>
+        </div>
+    </header>
+
+    <div id="workspace-message" class="notice workspace-message" hidden>
+        <span data-icon="info" aria-hidden="true"></span>
+        <span id="workspace-message-text" role="status"></span>
+        <button type="button" class="icon-button" id="dismiss-message" aria-label="Dismiss message">
+            <span data-icon="close" aria-hidden="true"></span>
+        </button>
+    </div>
+
+    <div class="planner-grid">
+        <section class="editor panel" aria-labelledby="plan-panel-title">
+            <header class="editor-heading">
+                <div class="editor-heading-row">
+                    <h2 id="plan-panel-title">Delivery plan</h2>
+                    <span class="status-badge" id="save-state">New plan</span>
+                </div>
+                <label class="sr-only" for="plan-name">Plan name</label>
+                <input class="plan-name" id="plan-name" type="text" maxlength="120" placeholder="Name this plan" autocomplete="off">
+            </header>
+            <div class="segment-control" aria-label="Plan panels">
+                <button id="show-plan" type="button" aria-controls="edit-panel" aria-pressed="true">
+                    <span data-icon="sliders" aria-hidden="true"></span> Plan setup
+                </button>
+                <button id="show-results" type="button" aria-controls="results-panel" aria-pressed="false">
+                    <span data-icon="chart" aria-hidden="true"></span> Route results
+                </button>
+            </div>
+
+            <div class="editor-body" id="edit-panel">
+                <section class="editor-section" aria-labelledby="depot-title">
+                    <div class="section-heading">
+                        <h3 id="depot-title"><span data-icon="depot" aria-hidden="true"></span> Depot</h3>
+                    </div>
+                    <div id="depot-content"></div>
+                </section>
+                <section class="editor-section" aria-labelledby="delivery-title">
+                    <div class="section-heading">
+                        <h3 id="delivery-title"><span data-icon="pin" aria-hidden="true"></span> Delivery stops <span class="count" id="stop-count">0 / 20</span></h3>
+                        <button class="text-button" type="button" id="add-stop">
+                            <span data-icon="plus" aria-hidden="true"></span> Add stop
+                        </button>
+                    </div>
+                    <div id="stop-list"></div>
+                </section>
+                <section class="editor-section" aria-labelledby="driver-title">
+                    <div class="section-heading">
+                        <h3 id="driver-title"><span data-icon="truck" aria-hidden="true"></span> Drivers <span class="count" id="driver-count">0 / 4</span></h3>
+                        <button class="text-button" type="button" id="add-driver">
+                            <span data-icon="plus" aria-hidden="true"></span> Add driver
+                        </button>
+                    </div>
+                    <div id="driver-list"></div>
+                </section>
+                <div class="sample-box" id="sample-box">
+                    <span class="sample-mark" data-icon="route" aria-hidden="true"></span>
+                    <div>
+                        <strong>Try a sample plan</strong>
+                        <p>Start with a small delivery run in Boston.</p>
+                        <button class="text-button" type="button" id="load-sample">Load sample <span data-icon="arrow" aria-hidden="true"></span></button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="editor-body" id="results-panel" hidden></div>
+
+            <footer class="editor-footer">
+                <p id="readiness" class="readiness" role="status"></p>
+                <div class="editor-actions">
+                    <button type="button" id="save-plan" class="button button-plain" aria-describedby="readiness">
+                        <span data-icon="save" aria-hidden="true"></span> Save plan
+                    </button>
+                    <button type="button" id="optimize-plan" class="button button-primary" aria-describedby="readiness">
+                        <span data-icon="route" aria-hidden="true"></span><span id="optimize-label">Optimize routes</span>
+                    </button>
+                </div>
+            </footer>
+        </section>
+
+        <section class="map-workspace panel" aria-labelledby="route-map-title">
+            <header class="map-heading">
+                <div class="map-heading-text">
+                    <span class="map-heading-mark" data-icon="map" aria-hidden="true"></span>
+                    <div>
+                        <h2 id="route-map-title">Route map</h2>
+                        <p id="map-subtitle">Confirmed locations will appear here.</p>
+                    </div>
+                </div>
+                <button type="button" class="button button-plain button-compact" id="fit-map">
+                    <span data-icon="focus" aria-hidden="true"></span> Fit map
+                </button>
+            </header>
+            <div class="map-frame">
+                <div id="route-map" aria-label="Interactive route map"></div>
+                <div class="map-callout" id="map-empty">
+                    <span class="map-callout-mark" data-icon="pin" aria-hidden="true"></span>
+                    <div><strong>Your routes start here</strong><p>Confirm a depot to place it on the map.</p></div>
+                </div>
+                <div class="map-callout map-unavailable" id="map-unavailable" hidden>
+                    <span class="map-callout-mark" data-icon="info" aria-hidden="true"></span>
+                    <div><strong>Map unavailable</strong><p id="map-unavailable-text"></p></div>
+                </div>
+                <div id="map-legend" class="map-legend" aria-label="Map legend" hidden></div>
+            </div>
+            <div class="map-footer">
+                <dl class="map-metrics" aria-label="Proposed fleet estimates">
+                    <div><span class="metric-icon" data-icon="route" aria-hidden="true"></span><div><dt>Fleet distance</dt><dd id="fleet-distance">—</dd></div></div>
+                    <div><span class="metric-icon" data-icon="truck" aria-hidden="true"></span><div><dt>Total drive time</dt><dd id="fleet-drive">—</dd></div></div>
+                    <div><span class="metric-icon" data-icon="clock" aria-hidden="true"></span><div><dt>Latest finish</dt><dd id="fleet-finish">—</dd></div></div>
+                </dl>
+            </div>
+        </section>
+    </div>
+</main>
+
+<dialog id="address-dialog" aria-labelledby="address-dialog-title">
+    <div class="dialog-heading">
+        <div><h2 id="address-dialog-title">Confirm address</h2><p>Search for a real address, then choose the correct match.</p></div>
+        <button type="button" class="icon-button" data-close="address-dialog" aria-label="Close address dialog"><span data-icon="close" aria-hidden="true"></span></button>
+    </div>
+    <div class="dialog-body">
+        <form id="address-search">
+            <label class="field-label" for="address-query">Street address</label>
+            <div class="search-row">
+                <input id="address-query" type="search" placeholder="Street, city, state" maxlength="500" autocomplete="off" required>
+                <button id="search-address" class="button button-primary" type="submit">
+                    <span data-icon="search" aria-hidden="true"></span> Search
+                </button>
+            </div>
+        </form>
+        <div id="stop-label-field" class="label-field">
+            <label class="field-label" for="stop-label">Stop label <span>Optional</span></label>
+            <input type="text" id="stop-label" maxlength="120" placeholder="e.g. Loading entrance" autocomplete="off">
+        </div>
+        <p class="dialog-message" id="address-message" role="status" hidden></p>
+        <div id="address-candidates"></div>
+    </div>
+    <div class="dialog-actions">
+        <button type="button" class="button button-plain" data-close="address-dialog">Cancel</button>
+        <button type="button" class="button button-plain" id="save-stop-label" hidden>Save label</button>
+        <button type="button" class="button button-primary" id="confirm-address" disabled>Use this address</button>
+    </div>
+</dialog>
+
+<dialog id="driver-dialog" aria-labelledby="driver-dialog-title">
+    <form id="driver-form">
+        <div class="dialog-heading">
+            <div><h2 id="driver-dialog-title">Add driver</h2><p>Driver names appear in route results and the map legend.</p></div>
+            <button type="button" class="icon-button" data-close="driver-dialog" aria-label="Close driver dialog"><span data-icon="close" aria-hidden="true"></span></button>
+        </div>
+        <div class="dialog-body">
+            <label class="field-label" for="driver-name">Driver name</label>
+            <input type="text" id="driver-name" maxlength="120" placeholder="e.g. Alex Rivera" autocomplete="off" required>
+        </div>
+        <div class="dialog-actions">
+            <button type="button" class="button button-plain" data-close="driver-dialog">Cancel</button>
+            <button type="submit" class="button button-primary" id="submit-driver">Add driver</button>
+        </div>
+    </form>
+</dialog>
+
+<dialog id="saved-dialog" aria-labelledby="saved-dialog-title">
+    <div class="dialog-heading">
+        <div><h2 id="saved-dialog-title">Saved plans</h2><p>Reopen a delivery plan stored on this computer.</p></div>
+        <button type="button" class="icon-button" data-close="saved-dialog" aria-label="Close saved plans"><span data-icon="close" aria-hidden="true"></span></button>
+    </div>
+    <div class="dialog-body" id="saved-list" aria-live="polite"></div>
+</dialog>
+<noscript><p class="noscript">Enable JavaScript to use the RouteForge Planner.</p></noscript>
+</body>
+</html>

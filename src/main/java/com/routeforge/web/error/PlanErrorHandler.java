@@ -1,11 +1,13 @@
 package com.routeforge.web.error;
 
 import com.routeforge.application.planning.PlanFailure;
+import com.routeforge.provider.GeographyException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -23,6 +25,8 @@ public class PlanErrorHandler {
         return switch (failure.kind()) {
             case NOT_FOUND -> problem(HttpStatus.NOT_FOUND, "plan_not_found", failure.getMessage());
             case STALE_MATRIX -> problem(HttpStatus.CONFLICT, "stale_matrix", failure.getMessage());
+            case CANDIDATE_EXPIRED -> problem(HttpStatus.GONE, "candidate_expired", failure.getMessage());
+            case OPTIMIZATION_MISSING -> problem(HttpStatus.CONFLICT, "optimization_missing", failure.getMessage());
             case UNREADABLE_PLAN -> {
                 LOG.error("Unable to read saved plan", failure);
                 yield problem(HttpStatus.INTERNAL_SERVER_ERROR, "unreadable_plan", failure.getMessage());
@@ -30,9 +34,22 @@ public class PlanErrorHandler {
         };
     }
 
+    @ExceptionHandler(GeographyException.class)
+    ProblemDetail geographyFailure(GeographyException failure) {
+        return switch (failure.kind()) {
+            case NOT_CONFIGURED -> problem(HttpStatus.SERVICE_UNAVAILABLE, "provider_not_configured", failure.getMessage());
+            case AUTHENTICATION -> problem(HttpStatus.SERVICE_UNAVAILABLE, "provider_authentication", failure.getMessage());
+            case RATE_LIMIT -> problem(HttpStatus.TOO_MANY_REQUESTS, "provider_rate_limit", failure.getMessage());
+            case TIMEOUT -> problem(HttpStatus.GATEWAY_TIMEOUT, "provider_timeout", failure.getMessage());
+            case UNREACHABLE -> problem(HttpStatus.UNPROCESSABLE_CONTENT, "unreachable_location", failure.getMessage());
+            case SERVICE_UNAVAILABLE -> problem(HttpStatus.SERVICE_UNAVAILABLE, "provider_unavailable", failure.getMessage());
+            case INVALID_RESPONSE -> problem(HttpStatus.BAD_GATEWAY, "provider_invalid_response", failure.getMessage());
+        };
+    }
+
     @ExceptionHandler(MethodArgumentNotValidException.class)
     ProblemDetail invalidFields(MethodArgumentNotValidException failure) {
-        ProblemDetail response = problem(HttpStatus.BAD_REQUEST, "invalid_fields", "Check the highlighted plan fields.");
+        ProblemDetail response = problem(HttpStatus.BAD_REQUEST, "invalid_fields", "Check the highlighted fields.");
         response.setProperty("errors", failure.getBindingResult().getFieldErrors().stream()
                 .sorted(Comparator.comparing(error -> error.getField()))
                 .map(error -> Map.of("field", error.getField(), "message", error.getDefaultMessage()))
@@ -51,8 +68,16 @@ public class PlanErrorHandler {
     }
 
     @ExceptionHandler(MethodArgumentTypeMismatchException.class)
-    ProblemDetail invalidId() {
-        return problem(HttpStatus.BAD_REQUEST, "invalid_id", "Use a valid plan UUID in the URL.");
+    ProblemDetail invalidParameter(MethodArgumentTypeMismatchException failure) {
+        if ("id".equals(failure.getName())) {
+            return problem(HttpStatus.BAD_REQUEST, "invalid_id", "Use a valid plan UUID in the URL.");
+        }
+        return problem(HttpStatus.BAD_REQUEST, "invalid_parameter", "Check the value of " + failure.getName() + ".");
+    }
+
+    @ExceptionHandler(MissingServletRequestParameterException.class)
+    ProblemDetail missingParameter(MissingServletRequestParameterException failure) {
+        return problem(HttpStatus.BAD_REQUEST, "missing_parameter", "Supply " + failure.getParameterName() + ".");
     }
 
     private static ProblemDetail problem(HttpStatus status, String code, String detail) {
