@@ -4,6 +4,16 @@ target/
 !**/src/main/**/target/
 !**/src/test/**/target/
 
+# Local credentials and H2 files
+.env
+.env.*
+application-local.properties
+application-local.yml
+application-local.yaml
+*.mv.db
+*.trace.db
+*.lock.db
+
 ### STS ###
 .apt_generated
 .classpath
