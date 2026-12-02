@@ -31,7 +31,7 @@ export class PlannerMap {
         });
         tiles.addTo(this.map);
         this.layers = leaflet.layerGroup().addTo(this.map);
-        new ResizeObserver(() => this.map.invalidateSize({pan: false})).observe(element);
+        new ResizeObserver(() => this.map.invalidateSize()).observe(element);
     }
 
     get ready() {
@@ -56,16 +56,15 @@ export class PlannerMap {
         this.layers.clearLayers();
         this.markers.clear();
         this.positions = {all: [], byDriver: new Map()};
-        if (depot) {
-            this.positions.all.push(point(depot));
-        }
+        const depotPosition = depot ? [point(depot)] : [];
+        this.positions.all.push(...depotPosition);
         // Draw the selected route on top while dimming other routes.
         const sortedRoutes = [...routes].sort((a, b) => Number(a.driverId === selectedDriver) - Number(b.driverId === selectedDriver));
         for (const route of sortedRoutes) {
             if (route.coordinates.length < 2) continue;
             const positions = route.coordinates.map(point);
             this.positions.all.push(...positions);
-            this.positions.byDriver.set(route.driverId, positions);
+            this.positions.byDriver.set(route.driverId, [...depotPosition, ...positions]);
             const active = !selectedDriver || selectedDriver === route.driverId;
             this.leaflet.polyline(positions, {
                 color: "#fff", weight: active ? 8 : 6, opacity: active ? .84 : .64, interactive: false
@@ -77,9 +76,12 @@ export class PlannerMap {
         for (const stop of stops) {
             const selected = selectedStop === stop.id;
             const muted = Boolean(selectedDriver && selectedDriver !== stop.driverId);
-            this.positions.all.push(point(stop.location));
-            if (stop.driverId && !this.positions.byDriver.has(stop.driverId)) {
-                this.positions.byDriver.set(stop.driverId, stops.filter(s => s.driverId === stop.driverId).map(s => point(s.location)));
+            const position = point(stop.location);
+            this.positions.all.push(position);
+            if (stop.driverId) {
+                const driverPositions = this.positions.byDriver.get(stop.driverId) || [...depotPosition];
+                driverPositions.push(position);
+                this.positions.byDriver.set(stop.driverId, driverPositions);
             }
             const marker = this.marker(stop.location, String(stop.number), stop.color, {
                 selected, muted, depot: false,
@@ -125,6 +127,7 @@ export class PlannerMap {
         if (!this.map || !this.positions) return;
         const positions = (driverId && this.positions.byDriver.get(driverId)) || this.positions.all;
         if (!positions.length) return;
+        this.map.invalidateSize();
         this.map.fitBounds(positions, {padding: [38, 40], maxZoom: 16, animate: false});
     }
 

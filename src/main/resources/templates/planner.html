@@ -4,7 +4,7 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <meta name="referrer" content="strict-origin-when-cross-origin">
-    <meta name="theme-color" content="#13253e">
+    <meta name="theme-color" content="#142438">
     <title>Route Planner · RouteForge</title>
     <link rel="icon" type="image/svg+xml" href="/img/routeforge.svg" th:href="@{/img/routeforge.svg}">
     <link rel="stylesheet" href="/vendor/leaflet/leaflet.css" th:href="@{/vendor/leaflet/leaflet.css}">
@@ -15,45 +15,40 @@
 <body data-api-base="/api" th:attr="data-api-base=@{/api}">
 <a class="skip-link" href="#planner">Skip to Planner</a>
 <header class="topbar">
-    <a class="brand" href="/" th:href="@{/}" aria-label="RouteForge home">
-        <img width="34" height="34" src="/img/routeforge.svg" th:src="@{/img/routeforge.svg}" alt="">
-        <span>Route<span class="brand-accent">Forge</span></span>
-    </a>
-    <nav aria-label="Workspace modes" class="topbar-nav">
-        <a class="mode is-current" href="/planner" th:href="@{/planner}" aria-current="page"
-           data-keep-workspace><span data-icon="map" aria-hidden="true"></span> Planner</a>
-        <span class="mode is-unavailable" aria-disabled="true" title="Simulation will be available in a later phase">
-            <span data-icon="clock" aria-hidden="true"></span> Simulation
-        </span>
-    </nav>
-    <div class="connection" id="connection" data-state="checking" role="status">
-        <i aria-hidden="true"></i><span id="connection-text">Checking routing</span>
+    <div class="topbar-inner">
+        <a class="brand" href="/" th:href="@{/}" aria-label="RouteForge home">
+            <img width="28" height="28" src="/img/routeforge.svg" th:src="@{/img/routeforge.svg}" alt="">
+            <span>RouteForge</span>
+        </a>
+        <nav aria-label="Workspace modes" class="topbar-nav">
+            <a class="mode is-current" href="/planner" th:href="@{/planner}" aria-current="page"
+               data-keep-workspace><span data-icon="map" aria-hidden="true"></span> Planner</a>
+            <span class="mode is-unavailable" aria-disabled="true" title="Simulation will be available in a later phase">
+                <span data-icon="clock" aria-hidden="true"></span> Simulation
+            </span>
+        </nav>
+        <div class="connection" id="connection" data-state="checking" role="status">
+            <span id="connection-text">Checking routing</span>
+        </div>
     </div>
 </header>
 
+<div id="toast-stack" class="toast-stack"></div>
+<div id="toast-status" class="sr-only" role="status"></div>
+<div id="toast-alert" class="sr-only" role="alert"></div>
+
 <main class="workspace" id="planner">
     <header class="workspace-header">
-        <div>
-            <h1>Route Planner</h1>
-            <p>Organize deliveries and build road routes for your fleet.</p>
-        </div>
+        <h1>Route Planner</h1>
         <div class="workspace-actions">
-            <button type="button" id="open-saved" class="button button-plain">
+            <button type="button" id="open-saved" class="button button-plain button-compact button-quiet">
                 <span data-icon="folder" aria-hidden="true"></span> Saved plans
             </button>
-            <button type="button" id="new-plan" class="button button-plain">
+            <button type="button" id="new-plan" class="button button-plain button-compact">
                 <span data-icon="plus" aria-hidden="true"></span> New plan
             </button>
         </div>
     </header>
-
-    <div id="workspace-message" class="notice workspace-message" hidden>
-        <span data-icon="info" aria-hidden="true"></span>
-        <span id="workspace-message-text" role="status"></span>
-        <button type="button" class="icon-button" id="dismiss-message" aria-label="Dismiss message">
-            <span data-icon="close" aria-hidden="true"></span>
-        </button>
-    </div>
 
     <div class="planner-grid">
         <section class="editor panel" aria-labelledby="plan-panel-title">

@@ -6,6 +6,8 @@ const DRIVER_COLORS = ["#2258c4", "#087b6e", "#a93d19", "#7240b3"];
 const NEUTRAL_PIN = "#445b7b";
 const MAX_DRIVERS = 4;
 const MAX_STOPS = 20;
+const METERS_PER_MILE = 1609.344;
+const SUCCESS_TOAST_DURATION = 5000;
 const ICONS = {
     map: '<path d="M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
@@ -13,6 +15,8 @@ const ICONS = {
     plus: '<path d="M12 5v14M5 12h14"/>',
     close: '<path d="m6 6 12 12M18 6 6 18"/>',
     info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8v.1"/>',
+    success: '<circle cx="12" cy="12" r="9"/><path d="m8 12 2.5 2.5L16 9"/>',
+    error: '<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 3v.1"/>',
     sliders: '<path d="M4 7h16M4 12h16M4 17h16"/><path d="M8 5v4m8 1v4m-6 1v4"/>',
     chart: '<path d="M4 4v16h16M8 15v2m4-6v6m4-10v10"/>',
     depot: '<path d="M3 10 12 4l9 6v10H3zM8 20v-7h8v7m-5-4h2"/>',
@@ -133,10 +137,48 @@ const routeMap = new PlannerMap($("route-map"), {
     }
 });
 
+let dismissTransient;
+
 function notify(message = "", kind = "info") {
-    $("workspace-message").hidden = !message;
-    $("workspace-message").dataset.kind = kind;
-    $("workspace-message-text").textContent = message;
+    const stack = $("toast-stack");
+    const isError = kind === "error";
+    const announcement = $(isError ? "toast-alert" : "toast-status");
+    if (isError) {
+        if ([...stack.querySelectorAll('[data-kind="error"] .toast-text')].some(text => text.textContent === message)) return;
+    } else {
+        dismissTransient?.();
+    }
+    if (!message) return;
+
+    const mark = icon(kind);
+    mark.className = "toast-mark";
+    const text = node("p", "toast-text", message);
+    let timer;
+    const remove = () => {
+        clearTimeout(timer);
+        toast.remove();
+        if (announcement.textContent === message) announcement.textContent = "";
+        if (!isError) dismissTransient = null;
+    };
+    const dismiss = button("icon-button", isError ? "Dismiss error notification" : "Dismiss notification", remove, icon("close"));
+    const toast = node("div", "toast", mark, text, dismiss);
+    toast.dataset.kind = kind;
+    if (isError) {
+        stack.prepend(toast);
+    } else {
+        dismissTransient = remove;
+        stack.append(toast);
+    }
+    announcement.textContent = message;
+    if (kind === "success") {
+        timer = setTimeout(() => {
+            if (document.activeElement === dismiss) {
+                dismiss.addEventListener("blur", remove, {once: true});
+            } else {
+                remove();
+            }
+        }, SUCCESS_TOAST_DURATION);
+    }
 }
 
 function showView(view) {
@@ -468,7 +510,8 @@ const formatDate = instant => {
 const number = (value, digits) => new Intl.NumberFormat(undefined, {maximumFractionDigits: digits}).format(value);
 
 function formatDistance(meters) {
-    return meters >= 1000 ? number(meters / 1000, 2) + " km" : number(meters, 0) + " m";
+    const miles = meters / METERS_PER_MILE;
+    return (miles > 0 && miles < 0.01 ? "<" + number(0.01, 2) : number(miles, 2)) + " mi";
 }
 
 function formatTime(milliseconds, compact = false) {
@@ -709,14 +752,13 @@ function planPayload() {
 }
 
 function setPlan(plan, geometry = [], {keepView = false} = {}) {
-    const original = state.plan;
-    const selected = original.id === plan.id;
+    const keepDriver = keepView && state.plan.id === plan.id && plan.optimization;
     state.plan = plan;
     state.dirty = false;
     state.stale = false;
     state.geometry = geometry;
     state.geometryProblem = "";
-    state.selectedDriver = selected && plan.optimization ? state.selectedDriver : null;
+    state.selectedDriver = keepDriver ? state.selectedDriver : null;
     state.selectedStop = null;
     if (!keepView) state.view = plan.optimization ? "results" : "setup";
     render();
@@ -744,7 +786,6 @@ async function exclusive(operation, action) {
     if (state.busy) return;
     state.busy = true;
     state.operation = operation;
-    notify();
     renderActions();
     renderEditor();
     try {
@@ -912,7 +953,6 @@ document.querySelector("[data-keep-workspace]").addEventListener("click", event 
 $("fit-map").addEventListener("click", () => routeMap.fit(state.selectedDriver));
 $("add-stop").addEventListener("click", () => openAddressEditor("stop"));
 $("add-driver").addEventListener("click", () => openDriverEditor());
-$("dismiss-message").addEventListener("click", () => notify());
 $("plan-name").addEventListener("input", event => {
     state.plan.name = event.target.value;
     markDirty(false);
