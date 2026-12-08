@@ -1,6 +1,6 @@
 # RouteForge
 
-RouteForge is a local route planner for small delivery fleets. Confirm places or addresses, optimize routes with the Java engine, compare estimated workloads, and reopen saved plans. Dispatch Simulation is a later milestone in the [frozen v1.0 requirements](RouteForge_SRS_v1.0.md).
+RouteForge is a local route planner and dispatch simulator for small delivery fleets. Confirm places or addresses, optimize routes with the Java engine, compare estimated workloads, and simulate a shift from a saved plan. The [frozen v1.0 requirements](RouteForge_SRS_v1.0.md) describe the full release.
 
 ## Development setup
 
@@ -15,6 +15,8 @@ $env:JAVA_HOME = 'C:\path\to\jdk-21'
 ```
 
 On macOS or Linux, run `sh ./mvnw --version` and `sh ./mvnw clean verify`. Check that the wrapper reports Java 21. The `verify` build runs the test suite and packages the executable JAR in `target/`. The build requires no routing API credentials or separate database server.
+
+Run the JavaScript tests with `node --test src/test/js/*.test.mjs`. With Playwright available to Node and Chrome installed, run `node --test src/test/browser/workspaces.fixture.mjs` for the browser fixture. Set `ROUTEFORGE_PLAYWRIGHT_MODULE` to the module path if Playwright is installed outside the project, or `ROUTEFORGE_BROWSER_CHANNEL` to use another installed Chromium channel. The fixture serves the workspace assets locally and supplies fixed API responses and road positions.
 
 ## Running the Planner
 
@@ -43,6 +45,25 @@ Search returns up to five relevant matches from the HeiGIT-hosted Pelias geocode
 Coverage and street details depend on the provider's index. A result marked **Approximate address** can be a provider estimate, and **Unverified address** has incomplete match evidence. A road or locality alone cannot confirm a numbered address. If a verified street address is missing, try the name of the building or business and confirm it only if the returned location is the intended destination. Venue points may mark the premises generally, so check the intended entrance where that matters. [Pelias result quality](https://github.com/pelias/documentation/blob/master/result_quality.md)
 
 Driving costs are road-network estimates. Fleet distance and driving time sum the driver routes. Latest finish is the time until the last driver is expected back at the depot, including three minutes of service per delivery. The proposal is a heuristic estimate. The comparison uses the same matrix for both route sets.
+
+## Using Dispatch
+
+1. Open **Dispatch** in the workspace navigation, choose **Load optimized plan**, and select a plan. Dispatch prepares the proposed routes and their road geometry. Start becomes available when the plan is ready. If routing setup or road data is unavailable, correct the problem and load the plan again.
+2. Choose **Start**. The virtual clock starts at `00:00:00`. Choose 1×, 5×, 10×, 30×, or 60× to control elapsed simulation time. Pause freezes the clock and drivers, and Resume continues from the same point. Reset restores the loaded assignments, places drivers at the depot, clears the log, and sets the speed to 1×.
+3. Use driver cards, fleet delivery progress, and the event log to follow the shift. Each delivery completes after three simulated minutes of service. The shift summary appears after the last driver returns to the depot.
+
+Java runs the simulation from an immutable copy of the proposed assignments and applies elapsed time when the browser requests state. Each run shares one virtual clock across all drivers and uses a deterministic event order. The browser renders Java's positions on Leaflet and preserves the map view during state updates. A tab can hold its own run. Runs are kept in memory, released when leaving Dispatch, and expire after 30 minutes without requests if cleanup on exit fails.
+
+Dispatch uses the routing provider at load time to prepare road geometry. The saved plan stores aggregate travel estimates for each driver. When the original per-leg matrix costs are available in memory, Dispatch can use them. Otherwise it apportions those saved totals according to the directions provider's leg estimates. This preserves the planned driving and distance totals while estimating when each driver reaches intermediate stops. No routing requests are made as the clock advances. All displayed movement, service, and shift outcomes are simulated. Phase 4 runs the saved assignments without disruptions.
+
+### Manual Phase 4 verification
+
+1. In Planner, create **Pittsburgh lunch deliveries** with one driver. Search for **Whole Foods Market, East Liberty, Pittsburgh** as the depot. Add **Bakery Square, Pittsburgh**, **Carnegie Library of Pittsburgh, East Liberty**, and **The Frick Pittsburgh** as stops. Confirm each intended location, optimize, and record the proposed stop order, distance, and latest finish.
+2. Load the plan in Dispatch and compare the route color and stop order to Planner. Start at 1× or 5×. Zoom in and pan to check that the driver follows the road bends. Leave the viewport panned for several updates, then use **Fit map** to show the routes again.
+3. Pause during a driving leg and check that the clock and marker hold. Select 10×, resume, and check that movement accelerates. Reset while paused or running. Check that all progress and log entries clear and that the speed returns to 1×.
+4. Start again and use 30× or 60× to observe service, delivery completion, the depot return, and the final shift summary. The log should show three simulated minutes between arrival and completion at each stop. Fleet delivery progress can reach 100% before the final depot return. Check the summary's completed deliveries, elapsed time, drive time, service time, and distance against the plan and event log.
+5. Save and optimize a separate Pittsburgh plan with two or more drivers and multiple stops. Load it in Dispatch and verify that assigned drivers move under the same clock and may arrive, service, or return independently. To check an unassigned driver, use a separate plan with more drivers than deliveries. The unassigned driver should remain at the depot and finish with zero deliveries.
+6. Return to Planner and reopen the original **Pittsburgh lunch deliveries** plan. Compare its assignments, estimates, and save timestamp with the values recorded before Dispatch. Reopen Dispatch and load the plan again to check that it starts as a fresh run.
 
 ## Planner API
 

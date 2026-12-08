@@ -4,18 +4,23 @@ import com.routeforge.domain.plan.PlanAddress;
 import com.routeforge.domain.plan.PlanContent;
 import com.routeforge.domain.routing.DriverRoute;
 import com.routeforge.domain.routing.FleetRoutes;
+import com.routeforge.domain.routing.TravelCost;
 import com.routeforge.domain.routing.TravelMatrix;
 import com.routeforge.provider.GeoPoint;
 import com.routeforge.provider.GeographyException;
 import com.routeforge.provider.GeographyProvider;
+import com.routeforge.provider.GeographyProvider.RoadLeg;
 import com.routeforge.provider.RoutingLocation;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.math.BigInteger;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -31,6 +36,8 @@ public class ProviderPlanningService {
     private final RecentValues<List<RoutingLocation>, MatrixSnapshot> matrices =
             new RecentValues<>(16, Duration.ofMinutes(10), Clock.systemUTC());
     private final RecentValues<List<GeoPoint>, List<GeoPoint>> roadShapes =
+            new RecentValues<>(64, Duration.ofMinutes(10), Clock.systemUTC());
+    private final RecentValues<List<GeoPoint>, List<RoadLeg>> roadLegs =
             new RecentValues<>(64, Duration.ofMinutes(10), Clock.systemUTC());
 
     public ProviderPlanningService(PlanService plans, GeographyProvider provider,
@@ -70,6 +77,135 @@ public class ProviderPlanningService {
         return geometry;
     }
 
+    public String routingAttribution() {
+        return provider.attribution();
+    }
+
+    /** Prepares route data once for the run and preserves the saved stop order and route totals. */
+    public List<DispatchRoute> dispatchRoutes(SavedPlan snapshot) {
+        var estimate = snapshot.optimization();
+        if (estimate == null) {
+            throw new PlanFailure(PlanFailure.Kind.OPTIMIZATION_MISSING, "Optimize this plan before loading it in Dispatch.");
+        }
+        requireProvider();
+        List<RoutingLocation> locations = locations(snapshot);
+        Map<UUID, GeoPoint> points = pointsById(locations);
+        MatrixSnapshot cached = reuseProviderResponses ? matrices.get(locations) : null;
+        TravelMatrix original = cached != null && provider.name().equals(estimate.matrixSource())
+                && cached.retrievedAt().equals(estimate.matrixRetrievedAt()) ? cached.costs() : null;
+        List<DispatchRoute> routes = estimate.result().proposed().routes().stream()
+                .map(route -> dispatchRoute(route, points, original)).toList();
+        if (!estimate.equals(current(snapshot.id(), snapshot.routingRevision()).optimization())) {
+            throw staleGeometry();
+        }
+        return routes;
+    }
+
+    private DispatchRoute dispatchRoute(DriverRoute route, Map<UUID, GeoPoint> points, TravelMatrix original) {
+        if (route.stopIds().isEmpty()) {
+            return new DispatchRoute(route.driverId(), List.of());
+        }
+        List<UUID> ids = waypointIds(route);
+        List<RoadLeg> roads = roadLegs(ids.stream().map(points::get).toList());
+        List<TravelCost> exactCosts = matrixLegCosts(ids, route.driving(), original);
+        List<Long> milliseconds;
+        List<Long> meters;
+        if (exactCosts.isEmpty()) {
+            List<Long> times = roads.stream().map(leg -> leg.cost().driveTime().toMillis()).toList();
+            List<Long> distances = roads.stream().map(leg -> leg.cost().distanceMeters()).toList();
+            milliseconds = apportion(route.driving().driveTime().toMillis(), times, distances);
+            meters = apportion(route.driving().distanceMeters(), distances, times);
+        } else {
+            milliseconds = exactCosts.stream().map(cost -> cost.driveTime().toMillis()).toList();
+            meters = exactCosts.stream().map(TravelCost::distanceMeters).toList();
+        }
+        List<DispatchLeg> legs = new ArrayList<>(roads.size());
+        for (int index = 0; index < roads.size(); index++) {
+            legs.add(new DispatchLeg(ids.get(index + 1), milliseconds.get(index), meters.get(index),
+                    roads.get(index).coordinates()));
+        }
+        return new DispatchRoute(route.driverId(), List.copyOf(legs));
+    }
+
+    private static List<TravelCost> matrixLegCosts(List<UUID> ids, TravelCost total, TravelMatrix original) {
+        if (original == null) {
+            return List.of();
+        }
+        var costs = new ArrayList<TravelCost>(ids.size() - 1);
+        Duration time = Duration.ZERO;
+        long distance = 0;
+        for (int index = 1; index < ids.size(); index++) {
+            TravelCost cost = original.cost(ids.get(index - 1), ids.get(index));
+            costs.add(cost);
+            time = time.plus(cost.driveTime());
+            distance = Math.addExact(distance, cost.distanceMeters());
+        }
+        return time.equals(total.driveTime()) && distance == total.distanceMeters() ? costs : List.of();
+    }
+
+    /** Directions supply the proportions once the original matrix is no longer available. */
+    private static List<Long> apportion(long total, List<Long> weights, List<Long> alternateWeights) {
+        if (total == 0) {
+            return Collections.nCopies(weights.size(), 0L);
+        }
+        if (weights.stream().allMatch(weight -> weight == 0)) {
+            weights = alternateWeights;
+        }
+        BigInteger weightTotal = weights.stream().map(BigInteger::valueOf).reduce(BigInteger.ZERO, BigInteger::add);
+        if (weightTotal.signum() == 0) {
+            throw invalidRoadLegs();
+        }
+
+        // Allocate at cumulative boundaries so every leg is nonnegative and their sum is exact.
+        var shares = new ArrayList<Long>(weights.size());
+        BigInteger scaledTotal = BigInteger.valueOf(total);
+        BigInteger cursor = BigInteger.ZERO;
+        long assigned = 0;
+        for (long weight : weights) {
+            cursor = cursor.add(BigInteger.valueOf(weight));
+            long boundary = scaledTotal.multiply(cursor).divide(weightTotal).longValueExact();
+            shares.add(boundary - assigned);
+            assigned = boundary;
+        }
+        return shares;
+    }
+
+    private List<RoadLeg> roadLegs(List<GeoPoint> waypoints) {
+        List<RoadLeg> cached = reuseProviderResponses ? roadLegs.get(waypoints) : null;
+        if (cached != null) {
+            return cached;
+        }
+        List<RoadLeg> legs = provider.routeLegs(waypoints);
+        if (legs == null || legs.size() != waypoints.size() - 1) {
+            throw invalidRoadLegs();
+        }
+        List<GeoPoint> line = new ArrayList<>();
+        for (RoadLeg leg : legs) {
+            if (leg == null || leg.coordinates().size() < 2) {
+                throw invalidRoadLegs();
+            }
+            if (line.isEmpty()) {
+                line.addAll(leg.coordinates());
+            } else {
+                if (!line.getLast().equals(leg.coordinates().getFirst())) {
+                    throw invalidRoadLegs();
+                }
+                line.addAll(leg.coordinates().subList(1, leg.coordinates().size()));
+            }
+        }
+        List<RoadLeg> snapshot = List.copyOf(legs);
+        if (reuseProviderResponses) {
+            roadLegs.put(waypoints, snapshot);
+            roadShapes.put(waypoints, List.copyOf(line));
+        }
+        return snapshot;
+    }
+
+    private static GeographyException invalidRoadLegs() {
+        return new GeographyException(GeographyException.Kind.INVALID_RESPONSE,
+                "The routing service did not return a usable road route for every delivery leg. Reload the plan to retry.");
+    }
+
     private SavedPlan current(UUID id, long routingRevision) {
         SavedPlan plan = plans.get(id);
         PlanService.checkRoutingRevision(plan, routingRevision);
@@ -104,7 +240,7 @@ public class ProviderPlanningService {
         if (cached != null) {
             return cached;
         }
-        var snapshot = new MatrixSnapshot(provider.matrix(locations), Instant.now());
+        var snapshot = new MatrixSnapshot(provider.matrix(locations), Instant.now().truncatedTo(ChronoUnit.MILLIS));
         if (reuseProviderResponses) {
             matrices.put(locations, snapshot);
         }
@@ -112,23 +248,27 @@ public class ProviderPlanningService {
     }
 
     private List<DriverGeometry> geometry(FleetRoutes fleet, List<RoutingLocation> locations) {
+        Map<UUID, GeoPoint> points = pointsById(locations);
+        return fleet.routes().stream().filter(route -> !route.stopIds().isEmpty())
+                .map(route -> new DriverGeometry(route.driverId(),
+                        roadShape(waypointIds(route).stream().map(points::get).toList())))
+                .toList();
+    }
+
+    private static Map<UUID, GeoPoint> pointsById(List<RoutingLocation> locations) {
         Map<UUID, GeoPoint> points = new HashMap<>();
         for (RoutingLocation location : locations) {
             points.put(location.id(), location.point());
         }
-        return fleet.routes().stream().filter(route -> !route.stopIds().isEmpty())
-                .map(route -> new DriverGeometry(route.driverId(), roadShape(waypoints(route, points))))
-                .toList();
+        return points;
     }
 
-    private static List<GeoPoint> waypoints(DriverRoute route, Map<UUID, GeoPoint> points) {
-        List<GeoPoint> waypoints = new ArrayList<>();
-        waypoints.add(points.get(route.startLocationId()));
-        for (UUID stopId : route.stopIds()) {
-            waypoints.add(points.get(stopId));
-        }
-        waypoints.add(points.get(route.depotId()));
-        return List.copyOf(waypoints);
+    private static List<UUID> waypointIds(DriverRoute route) {
+        List<UUID> ids = new ArrayList<>();
+        ids.add(route.startLocationId());
+        ids.addAll(route.stopIds());
+        ids.add(route.depotId());
+        return ids;
     }
 
     private List<GeoPoint> roadShape(List<GeoPoint> waypoints) {
@@ -161,6 +301,10 @@ public class ProviderPlanningService {
     public record GeographicEstimate(SavedPlan plan, List<DriverGeometry> geometry) {}
 
     public record DriverGeometry(UUID driverId, List<GeoPoint> coordinates) {}
+
+    public record DispatchRoute(UUID driverId, List<DispatchLeg> legs) {}
+
+    public record DispatchLeg(UUID destinationId, long driveMillis, long distanceMeters, List<GeoPoint> coordinates) {}
 
     private record MatrixSnapshot(TravelMatrix costs, Instant retrievedAt) {}
 }

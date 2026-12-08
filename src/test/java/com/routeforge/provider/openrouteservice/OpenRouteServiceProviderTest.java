@@ -1,6 +1,7 @@
 package com.routeforge.provider.openrouteservice;
 
 import com.routeforge.domain.plan.PlanAddress;
+import com.routeforge.domain.routing.TravelCost;
 import com.routeforge.provider.GeoPoint;
 import com.routeforge.provider.GeographyException;
 import com.routeforge.provider.GeographyException.Kind;
@@ -380,6 +381,57 @@ class OpenRouteServiceProviderTest {
                 """, GEO_JSON));
 
         assertFailure(Kind.INVALID_RESPONSE, () -> provider.directions(List.of(DEPOT.point(), STOP.point())));
+        server.verify();
+    }
+
+    @Test
+    void slicesDetailedDirectionsAtWaypointsAndKeepsEachDirectedCost() {
+        server.expect(requestTo(DIRECTIONS_URL))
+                .andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.instructions").value(true))
+                .andExpect(jsonPath("$.coordinates.length()").value(3))
+                .andRespond(withSuccess("""
+                        {"features":[{"geometry":{"type":"LineString",
+                          "coordinates":[[-71.08,42.36],[-71.06,42.37],[-71.02,42.38],[-71.05,42.36],[-71.08,42.36]]},
+                          "properties":{"way_points":[0,2,4],"segments":[
+                            {"duration":42.125,"distance":897.49}, {"duration":55.2,"distance":1000.5}]}}]}
+                        """, GEO_JSON));
+
+        var legs = provider.routeLegs(List.of(DEPOT.point(), STOP.point(), DEPOT.point()));
+
+        assertEquals(2, legs.size());
+        assertEquals(List.of(DEPOT.point(), new GeoPoint(42.37, -71.06), STOP.point()), legs.getFirst().coordinates());
+        assertEquals(List.of(STOP.point(), new GeoPoint(42.36, -71.05), DEPOT.point()), legs.getLast().coordinates());
+        assertEquals(new TravelCost(Duration.ofMillis(42_125), 897), legs.getFirst().cost());
+        assertEquals(new TravelCost(Duration.ofMillis(55_200), 1001), legs.getLast().cost());
+        server.verify();
+    }
+
+    @Test
+    void allowsACoLocatedWaypointWithNoDriving() {
+        server.expect(requestTo(DIRECTIONS_URL)).andRespond(withSuccess("""
+                {"features":[{"geometry":{"type":"LineString","coordinates":[[-71.08,42.36],[-71.02,42.38]]},
+                  "properties":{"way_points":[0,0,1],"segments":[
+                    {"duration":0,"distance":0}, {"duration":11,"distance":130}]}}]}
+                """, GEO_JSON));
+
+        var legs = provider.routeLegs(List.of(DEPOT.point(), DEPOT.point(), STOP.point()));
+
+        assertEquals(List.of(DEPOT.point(), DEPOT.point()), legs.getFirst().coordinates());
+        assertEquals(new TravelCost(Duration.ZERO, 0), legs.getFirst().cost());
+        assertEquals(List.of(DEPOT.point(), STOP.point()), legs.getLast().coordinates());
+        server.verify();
+    }
+
+    @Test
+    void rejectsDrivingWithoutRoadGeometryBetweenWaypoints() {
+        server.expect(requestTo(DIRECTIONS_URL)).andRespond(withSuccess("""
+                {"features":[{"geometry":{"type":"LineString","coordinates":[[-71.08,42.36],[-71.02,42.38]]},
+                  "properties":{"way_points":[0,0,1],"segments":[
+                    {"duration":8,"distance":100}, {"duration":11,"distance":130}]}}]}
+                """, GEO_JSON));
+
+        assertFailure(Kind.INVALID_RESPONSE, () -> provider.routeLegs(List.of(DEPOT.point(), STOP.point(), DEPOT.point())));
         server.verify();
     }
 

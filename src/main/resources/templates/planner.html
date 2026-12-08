@@ -23,9 +23,9 @@
         <nav aria-label="Workspace modes" class="topbar-nav">
             <a class="mode is-current" href="/planner" th:href="@{/planner}" aria-current="page"
                data-keep-workspace><span data-icon="map" aria-hidden="true"></span> Planner</a>
-            <span class="mode is-unavailable" aria-disabled="true" title="Simulation will be available in a later phase">
-                <span data-icon="clock" aria-hidden="true"></span> Simulation
-            </span>
+            <a class="mode" href="/dispatch" th:href="@{/dispatch}">
+                <span data-icon="clock" aria-hidden="true"></span> Dispatch
+            </a>
         </nav>
         <div class="connection" id="connection" data-state="checking" role="status">
             <span id="connection-text">Checking routing</span>

@@ -118,7 +118,7 @@ input:focus-visible { outline-offset: 1px; }
 .mode.is-current:hover { background: #1d3047; }
 .mode.is-current::after { position: absolute; content: ""; height: 2px; background: #8db4ff; inset: auto 10px 0; }
 .mode:focus-visible { outline-offset: -4px; }
-.mode.is-unavailable { color: #abb9cb; }
+.mode:hover { background: #1d3047; color: #fff; }
 .connection {
     margin-left: auto;
     display: inline-flex;

@@ -1,5 +1,6 @@
 package com.routeforge.web.error;
 
+import com.routeforge.application.dispatch.DispatchFailure;
 import com.routeforge.application.planning.PlanFailure;
 import com.routeforge.provider.GeographyException;
 import org.slf4j.Logger;
@@ -31,6 +32,16 @@ public class PlanErrorHandler {
                 LOG.error("Unable to read saved plan", failure);
                 yield problem(HttpStatus.INTERNAL_SERVER_ERROR, "unreadable_plan", failure.getMessage());
             }
+        };
+    }
+
+    @ExceptionHandler(DispatchFailure.class)
+    ProblemDetail dispatchFailure(DispatchFailure failure) {
+        return switch (failure.kind()) {
+            case INVALID_PLAN -> problem(HttpStatus.CONFLICT, "invalid_dispatch_plan", failure.getMessage());
+            case INVALID_COMMAND -> problem(HttpStatus.CONFLICT, "invalid_simulation_command", failure.getMessage());
+            case NOT_FOUND -> problem(HttpStatus.NOT_FOUND, "simulation_not_found", failure.getMessage());
+            case CAPACITY -> problem(HttpStatus.SERVICE_UNAVAILABLE, "simulation_capacity", failure.getMessage());
         };
     }
 

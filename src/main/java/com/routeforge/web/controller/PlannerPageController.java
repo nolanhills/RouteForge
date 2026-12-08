@@ -9,4 +9,9 @@ public class PlannerPageController {
     public String planner() {
         return "planner";
     }
+
+    @GetMapping("/dispatch")
+    public String dispatch() {
+        return "dispatch";
+    }
 }

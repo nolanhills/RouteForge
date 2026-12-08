@@ -1,5 +1,6 @@
 package com.routeforge.optimization;
 
+import com.routeforge.domain.routing.DeliveryService;
 import com.routeforge.domain.routing.DriverAvailability;
 import com.routeforge.domain.routing.DriverRoute;
 import com.routeforge.domain.routing.TravelCost;
@@ -13,8 +14,6 @@ import java.util.UUID;
 
 /** Calculates metrics for an already ordered list of deliveries. */
 public final class RouteEvaluator {
-    static final Duration SERVICE_PER_STOP = Duration.ofMinutes(3);
-
     public DriverRoute evaluate(UUID driverId, UUID depotId, List<UUID> orderedStopIds, TravelMatrix matrix) {
         return evaluateFrom(DriverAvailability.atDepot(driverId, depotId), depotId, orderedStopIds, matrix);
     }
@@ -55,6 +54,6 @@ public final class RouteEvaluator {
         }
 
         return new DriverRoute(driver.driverId(), depotId, stops, new TravelCost(driveTime, distanceMeters),
-                SERVICE_PER_STOP.multipliedBy(stops.size()), driver.startLocationId(), driver.availableAt());
+                DeliveryService.DURATION.multipliedBy(stops.size()), driver.startLocationId(), driver.availableAt());
     }
 }

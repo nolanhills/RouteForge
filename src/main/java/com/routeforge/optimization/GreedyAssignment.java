@@ -1,5 +1,6 @@
 package com.routeforge.optimization;
 
+import com.routeforge.domain.routing.DeliveryService;
 import com.routeforge.domain.routing.DriverAvailability;
 import com.routeforge.domain.routing.TravelMatrix;
 
@@ -38,7 +39,7 @@ final class GreedyAssignment {
                     continue;
                 }
                 Duration serviceEnd = route.timeAtTail.plus(matrix.cost(route.tail, stop).driveTime())
-                        .plus(RouteEvaluator.SERVICE_PER_STOP);
+                        .plus(DeliveryService.DURATION);
                 Duration finish = serviceEnd.plus(returnTime);
                 if (earliestFinish == null || finish.compareTo(earliestFinish) < 0) {
                     selected = route;

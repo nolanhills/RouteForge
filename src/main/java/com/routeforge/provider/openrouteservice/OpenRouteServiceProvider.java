@@ -271,13 +271,56 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
 
     @Override
     public List<GeoPoint> directions(List<GeoPoint> waypoints) {
+        return roadLine(routeFeature(waypoints, false));
+    }
+
+    @Override
+    public List<RoadLeg> routeLegs(List<GeoPoint> waypoints) {
+        // ORS emits segment costs only when instructions are requested.
+        JsonNode feature = routeFeature(waypoints, true);
+        List<GeoPoint> coordinates = roadLine(feature);
+        JsonNode properties = feature.path("properties");
+        JsonNode segments = properties.path("segments");
+        JsonNode indices = properties.path("way_points");
+        if (!segments.isArray() || segments.size() != waypoints.size() - 1
+                || !indices.isArray() || indices.size() != waypoints.size()
+                || waypointIndex(indices.path(0), coordinates.size()) != 0
+                || waypointIndex(indices.path(indices.size() - 1), coordinates.size()) != coordinates.size() - 1) {
+            throw invalidResponse("Directions did not identify every delivery leg.");
+        }
+
+        List<RoadLeg> legs = new ArrayList<>(segments.size());
+        int start = 0;
+        for (int index = 0; index < segments.size(); index++) {
+            int end = waypointIndex(indices.path(index + 1), coordinates.size());
+            if (end < start) {
+                throw invalidResponse("Directions returned the delivery legs out of order.");
+            }
+            JsonNode segment = segments.path(index);
+            var cost = new TravelCost(Duration.ofMillis(costValue(segment.path("duration"), 3)),
+                    costValue(segment.path("distance"), 0));
+            if (end == start) {
+                if (!cost.driveTime().isZero() || cost.distanceMeters() != 0) {
+                    throw invalidResponse("Directions did not contain a road line for every driving leg.");
+                }
+                GeoPoint position = coordinates.get(start);
+                legs.add(new RoadLeg(cost, List.of(position, position)));
+            } else {
+                legs.add(new RoadLeg(cost, coordinates.subList(start, end + 1)));
+            }
+            start = end;
+        }
+        return List.copyOf(legs);
+    }
+
+    private JsonNode routeFeature(List<GeoPoint> waypoints, boolean instructions) {
         List<GeoPoint> ordered = List.copyOf(waypoints);
         if (ordered.size() < 2 || ordered.size() > MAX_WAYPOINTS) {
             throw new IllegalArgumentException("Directions require between 2 and 50 waypoints.");
         }
         JsonNode response = post(DIRECTIONS, Map.of(
                 "coordinates", ordered.stream().map(OpenRouteServiceProvider::longitudeFirst).toList(),
-                "instructions", false), GEO_JSON);
+                "instructions", instructions), GEO_JSON);
         JsonNode features = response.path("features");
         if (!features.isArray()) {
             throw invalidResponse("Directions returned an invalid route.");
@@ -285,9 +328,16 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
         if (features.isEmpty()) {
             throw new GeographyException(Kind.UNREACHABLE, "The provider could not draw this driving route.");
         }
-        JsonNode geometry = features.path(0).path("geometry");
+        if (features.size() != 1) {
+            throw invalidResponse("Directions returned more than one driving route.");
+        }
+        return features.path(0);
+    }
+
+    private static List<GeoPoint> roadLine(JsonNode feature) {
+        JsonNode geometry = feature.path("geometry");
         JsonNode coordinates = geometry.path("coordinates");
-        if (features.size() != 1 || !"LineString".equals(geometry.path("type").stringValue(""))
+        if (!"LineString".equals(geometry.path("type").stringValue(""))
                 || !coordinates.isArray() || coordinates.size() < 2) {
             throw invalidResponse("Directions did not contain a usable road line.");
         }
@@ -296,6 +346,17 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
             points.add(point(coordinate));
         }
         return List.copyOf(points);
+    }
+
+    private static int waypointIndex(JsonNode node, int pointCount) {
+        if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+            throw invalidResponse("Directions returned an invalid delivery waypoint.");
+        }
+        int index = node.intValue();
+        if (index < 0 || index >= pointCount) {
+            throw invalidResponse("Directions returned an out-of-range delivery waypoint.");
+        }
+        return index;
     }
 
     private JsonNode post(String path, Map<String, ?> body, MediaType format) {
@@ -384,17 +445,17 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
 
     private static long costValue(JsonNode node, int decimalShift) {
         if (!node.isNumber() || !Double.isFinite(node.doubleValue())) {
-            throw invalidResponse("The travel matrix contained an invalid distance or duration.");
+            throw invalidResponse("The routing data contained an invalid distance or duration.");
         }
         try {
             BigDecimal value = node.decimalValue();
             long rounded = value.movePointRight(decimalShift).setScale(0, RoundingMode.HALF_UP).longValueExact();
             if (value.signum() < 0 || rounded > MAX_LEG_COST) {
-                throw invalidResponse("The travel matrix contained an out-of-range distance or duration.");
+                throw invalidResponse("The routing data contained an out-of-range distance or duration.");
             }
             return rounded;
         } catch (ArithmeticException overflow) {
-            throw invalidResponse("The travel matrix contained an out-of-range distance or duration.");
+            throw invalidResponse("The routing data contained an out-of-range distance or duration.");
         }
     }
 
