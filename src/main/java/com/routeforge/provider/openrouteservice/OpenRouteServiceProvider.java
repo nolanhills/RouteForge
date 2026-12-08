@@ -8,6 +8,7 @@ import com.routeforge.provider.GeographyException;
 import com.routeforge.provider.GeographyException.Kind;
 import com.routeforge.provider.GeographyProvider;
 import com.routeforge.provider.RoutingLocation;
+import com.routeforge.provider.SearchArea;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpHeaders;
@@ -28,6 +29,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -35,17 +37,22 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Supplier;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @Component
 public final class OpenRouteServiceProvider implements GeographyProvider {
     private static final String NAME = "openrouteservice";
     private static final String GEOCODE = "/pelias/v1/search";
+    private static final String STRUCTURED_GEOCODE = GEOCODE + "/structured";
+    private static final GeoPoint DEFAULT_SEARCH_FOCUS = new GeoPoint(40.3267, -78.9220);
     private static final String MATRIX = "/openrouteservice/v2/matrix/driving-car";
     private static final String DIRECTIONS = "/openrouteservice/v2/directions/driving-car/geojson";
     private static final MediaType GEO_JSON = MediaType.parseMediaType("application/geo+json");
     private static final int MAX_MATRIX_CELLS = 3_500;
     private static final int MAX_WAYPOINTS = 50;
-    private static final int MAX_ADDRESS_MATCHES = 5;
+    private static final int MAX_PLACE_MATCHES = 5;
+    private static final int PROVIDER_SEARCH_SIZE = 10;
     private static final long MAX_LEG_COST = Long.MAX_VALUE / 32;
 
     private final RestClient client;
@@ -81,23 +88,57 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
 
     @Override
     public List<PlanAddress> search(String query) {
-        String text = PlanAddress.requiredText(query, "Search address", 500);
+        return search(query, null).stream().map(PlaceMatch::location).toList();
+    }
+
+    @Override
+    public List<PlaceMatch> search(String query, SearchArea area) {
+        String text = PlanAddress.requiredText(query, "Place or address to search", 500);
+        var lookup = new PeliasQuery(text);
+        GeoPoint focus = area == null ? DEFAULT_SEARCH_FOCUS : area.center();
+        String layers = lookup.addressSearch() ? "address,venue" : "venue";
+        var matches = new ArrayList<>(searchMatches(GEOCODE, Map.of("text", text), layers, lookup, focus, area));
+        if (lookup.addressSearch() && matches.stream().noneMatch(match -> "exact".equals(match.place().quality()))) {
+            Map<String, String> fields = lookup.structuredParameters();
+            if (!fields.isEmpty()) {
+                matches.addAll(searchMatches(STRUCTURED_GEOCODE, fields, layers, lookup, focus, area));
+            } else if (lookup.fallbackText() != null) {
+                matches.addAll(searchMatches(GEOCODE, Map.of("text", lookup.fallbackText()), layers, lookup, focus, area));
+            }
+        }
+        Set<String> seen = new HashSet<>();
+        return matches.stream().sorted(Comparator.comparingDouble(RankedMatch::score).reversed())
+                .map(RankedMatch::place)
+                .filter(match -> seen.add(match.location().providerLocationId()))
+                .limit(MAX_PLACE_MATCHES).toList();
+    }
+
+    private List<RankedMatch> searchMatches(String path, Map<String, String> parameters, String layers,
+                                            PeliasQuery lookup, GeoPoint focus, SearchArea area) {
         JsonNode response = request(() -> client.get()
-                .uri(uri -> uri.path(GEOCODE)
-                        .queryParam("text", "{text}")
-                        .queryParam("layers", "address,venue")
-                        .queryParam("size", MAX_ADDRESS_MATCHES)
-                        .build(text))
+                .uri(uri -> {
+                    uri.path(path).queryParam("layers", layers).queryParam("size", PROVIDER_SEARCH_SIZE)
+                            .queryParam("focus.point.lat", focus.latitude())
+                            .queryParam("focus.point.lon", focus.longitude());
+                    parameters.keySet().forEach(key -> uri.queryParam(key, "{" + key + "}"));
+                    if (area != null && area.radiusMiles() != null) {
+                        uri.queryParam("boundary.circle.lat", focus.latitude())
+                                .queryParam("boundary.circle.lon", focus.longitude())
+                                .queryParam("boundary.circle.radius", area.radiusKilometers());
+                    }
+                    return uri.build(parameters);
+                })
                 .header(HttpHeaders.AUTHORIZATION, apiKey)
                 .accept(MediaType.APPLICATION_JSON, GEO_JSON)
                 .retrieve().body(JsonNode.class));
 
         JsonNode features = response.path("features");
         if (!features.isArray()) {
-            throw invalidResponse("Address search returned an invalid list of matches.");
+            throw invalidResponse("Location search returned an invalid list of matches.");
         }
-        List<PlanAddress> candidates = new ArrayList<>();
-        Set<String> seen = new HashSet<>();
+        List<RankedMatch> candidates = new ArrayList<>();
+        boolean unusableMatch = false;
+        boolean usableMatch = false;
         for (JsonNode feature : features) {
             JsonNode properties = feature.path("properties");
             String layer = properties.path("layer").stringValue("");
@@ -105,28 +146,86 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
                 // Pelias can fall back to broader geography even if we request exact destinations.
                 continue;
             }
-            JsonNode geometry = feature.path("geometry");
-            if (!"Point".equals(geometry.path("type").stringValue(""))) {
-                throw invalidResponse("A returned address did not include a usable point.");
-            }
-            GeoPoint point = point(geometry.path("coordinates"));
-            String id = properties.path("gid").stringValue("");
-            String label = properties.path("label").stringValue("");
-            if (id.isBlank() || label.isBlank()) {
-                throw invalidResponse("A returned address was missing its label or identifier.");
-            }
-            if (seen.add(id)) {
-                try {
-                    candidates.add(new PlanAddress(label, point.latitude(), point.longitude(), NAME, id));
-                } catch (IllegalArgumentException invalid) {
-                    throw invalidResponse("A returned address was not usable.");
+            try {
+                boolean venue = "venue".equals(layer);
+                GeoPoint point = searchPoint(feature.path("geometry"));
+                var assessment = lookup.assess(properties, venue, point, focus);
+                if (assessment != null) {
+                    var match = placeMatch(point, properties, venue, assessment.quality());
+                    candidates.add(new RankedMatch(match, assessment.score()));
                 }
-            }
-            if (candidates.size() == MAX_ADDRESS_MATCHES) {
-                break;
+                usableMatch = true;
+            } catch (GeographyException | IllegalArgumentException invalid) {
+                unusableMatch = true;
             }
         }
+        if (!usableMatch && unusableMatch) {
+            throw invalidResponse("The location service returned incomplete results. Try a full street address or add a city.");
+        }
         return List.copyOf(candidates);
+    }
+
+    private static GeoPoint searchPoint(JsonNode geometry) {
+        if (!"Point".equals(geometry.path("type").stringValue(""))) {
+            throw invalidResponse("The location service returned a match without a point.");
+        }
+        return point(geometry.path("coordinates"));
+    }
+
+    private static PlaceMatch placeMatch(GeoPoint point, JsonNode properties, boolean venue, String quality) {
+        String id = PlanAddress.requiredText(text(properties, "gid"), "Provider location ID", 255);
+        String label = text(properties, "label");
+        String name = text(properties, "name");
+        String street = text(properties, "street");
+        String houseNumber = text(properties, "housenumber");
+        if (!street.isEmpty()) {
+            street = join(" ", houseNumber, street);
+        }
+
+        if (!venue) {
+            boolean hasNumberedStreet = !houseNumber.isEmpty() && !street.isEmpty();
+            String addressLine = hasNumberedStreet || name.isEmpty() ? street : name;
+            String address = label.isEmpty() && !addressLine.isEmpty() ? join(", ", addressLine, locality(properties)) : label;
+            return new PlaceMatch(new PlanAddress(address, point.latitude(), point.longitude(), NAME, id),
+                    null, null, "address", quality);
+        }
+
+        String details = label;
+        if (!name.isEmpty() && label.equalsIgnoreCase(name)) {
+            details = "";
+        } else if (!name.isEmpty() && label.regionMatches(true, 0, name + ",", 0, name.length() + 1)) {
+            details = label.substring(name.length() + 1).strip();
+        }
+        if (details.isEmpty()) {
+            details = locality(properties);
+        }
+        if (!street.isEmpty() && !details.equalsIgnoreCase(street)
+                && !details.regionMatches(true, 0, street + ",", 0, street.length() + 1)) {
+            details = join(", ", street, details);
+        }
+        String address = street.isEmpty() || houseNumber.isEmpty() ? join(", ", name, details) : details;
+        var location = new PlanAddress(address, point.latitude(), point.longitude(), NAME, id);
+        return new PlaceMatch(location, name.isEmpty() ? null : name, details.isEmpty() ? null : details, "place", quality);
+    }
+
+    private record RankedMatch(PlaceMatch place, double score) {}
+
+    private static String locality(JsonNode properties) {
+        String locality = text(properties, "locality");
+        if (locality.isEmpty()) {
+            locality = text(properties, "localadmin");
+        }
+        return join(", ", locality, join(" ", text(properties, "region"), text(properties, "postalcode")),
+                text(properties, "country"));
+    }
+
+    private static String text(JsonNode properties, String key) {
+        JsonNode value = properties.path(key);
+        return value.isNumber() ? value.toString() : value.stringValue("").strip();
+    }
+
+    private static String join(String separator, String... parts) {
+        return Stream.of(parts).filter(part -> !part.isEmpty()).collect(Collectors.joining(separator));
     }
 
     @Override

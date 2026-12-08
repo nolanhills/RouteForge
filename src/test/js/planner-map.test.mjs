@@ -12,7 +12,7 @@ const stops = [
 ];
 const routes = [{driverId: "alex", color: "blue", coordinates: [depot, snappedLibrary, depot]}];
 
-function renderAndFit(driverId) {
+function mapFixture() {
     const calls = [];
     const drawnRoutes = [];
     const map = Object.assign(Object.create(PlannerMap.prototype), {
@@ -30,10 +30,51 @@ function renderAndFit(driverId) {
             }
         }
     });
+    return {map, calls, drawnRoutes};
+}
+
+function renderAndFit(driverId) {
+    const {map, calls, drawnRoutes} = mapFixture();
     map.render({depot, stops, routes, selectedDriver: driverId});
     map.fit(driverId);
     return {calls, drawnRoutes};
 }
+
+test("opens and resets to the Johnstown area", context => {
+    const views = [];
+    const handlers = new Map();
+    const map = {
+        on(event, callback) { handlers.set(event, callback); },
+        setView(...view) { views.push(view); },
+        attributionControl: {setPrefix() {}}
+    };
+    globalThis.window = {L: {
+        map: () => map,
+        control: {zoom: () => ({addTo() {}})},
+        tileLayer: () => ({on() {}, addTo() {}}),
+        layerGroup: () => ({addTo() {}})
+    }};
+    globalThis.ResizeObserver = class { observe() {} };
+    context.after(() => {
+        delete globalThis.window;
+        delete globalThis.ResizeObserver;
+    });
+
+    const plannerMap = new PlannerMap({}, {});
+    handlers.get("movestart")();
+    assert.equal(plannerMap.viewRevision, 1);
+    plannerMap.reset();
+    const johnstown = [[40.3267, -78.9220], 12, {animate: false}];
+    assert.deepEqual(views, [johnstown, johnstown]);
+});
+
+test("centers a newly confirmed Boston depot independently of other locations", () => {
+    const {map, calls} = mapFixture();
+    map.render({depot, stops, routes});
+    assert.deepEqual(calls, []);
+    map.centerOnDepot(depot);
+    assert.deepEqual(calls, ["resize", [[42.36, -71.06]]]);
+});
 
 test("fits the full plan using the current map dimensions", () => {
     const {calls, drawnRoutes} = renderAndFit();

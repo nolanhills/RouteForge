@@ -31,13 +31,13 @@
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 320px; }
-button, input { color: inherit; font: inherit; }
+button, input, select { color: inherit; font: inherit; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; }
 a { color: var(--accent); }
 h1, h2, h3, p, ul, ol, dl, dd { margin: 0; }
 h1, h2, h3 { line-height: 1.2; }
-:where(a, button, input, [tabindex], summary):focus-visible {
+:where(a, button, input, select, [tabindex], summary):focus-visible {
     outline: 3px solid #578afb;
     outline-offset: 3px;
 }
@@ -423,12 +423,19 @@ dialog::backdrop { background: #0b193c71; }
 .dialog-heading .icon-button { margin-top: -2px; }
 .dialog-body { padding: 14px 16px; }
 .dialog-actions { display: flex; gap: 7px; justify-content: flex-end; border-top: 1px solid var(--line); padding: 11px 16px; }
+#address-dialog .dialog-actions { position: sticky; bottom: 0; flex-wrap: wrap; background: var(--surface); }
 .field-label { display: block; font-size: 12px; font-weight: 650; margin-bottom: 5px; }
 .field-label span { color: var(--quiet); font-weight: 500; margin-left: 4px; }
 .search-row { display: flex; align-items: center; gap: 8px; }
+.search-preference { margin-top: 8px; color: var(--muted); font-size: 12px; line-height: 1.4; }
+.search-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 9px; }
+.search-scope .field-label { margin: 0; color: var(--muted); }
+.search-scope select { min-height: 30px; padding: 0 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--soft); font-size: 12px; }
 .label-field { margin-top: 12px; }
 .dialog-message { color: var(--muted); margin-top: 9px; font-size: 12px; line-height: 1.4; }
 .dialog-message[data-kind="error"] { color: var(--danger); }
+#address-message:empty { margin: 0; }
+#search-without-radius { margin-top: 3px; }
 .candidate-list { border: 0; padding: 0; margin: 13px 0 0; display: grid; gap: 6px; }
 .candidate-list legend { font-size: 12px; font-weight: 650; margin-bottom: 6px; padding: 0; }
 .candidate {
@@ -436,8 +443,13 @@ dialog::backdrop { background: #0b193c71; }
     background: var(--soft); padding: 8px 10px; cursor: pointer; font-size: 12px; line-height: 1.4;
 }
 .candidate:hover, .candidate:has(input:checked) { border-color: #89acea; background: #eef4ff; }
-.candidate input { accent-color: var(--accent); }
-.candidate strong { font-weight: 650; overflow-wrap: anywhere; }
+.candidate input { flex: none; accent-color: var(--accent); }
+.candidate-copy { display: grid; min-width: 0; gap: 2px; overflow-wrap: anywhere; }
+.candidate strong { font-weight: 650; }
+.candidate-details { color: var(--muted); }
+.candidate-type { color: var(--muted); font-size: 11px; font-weight: 600; }
+.candidate-type[data-quality="approximate"] { color: var(--amber); }
+.candidate-proximity { color: var(--accent-hover); font-size: 11px; }
 .saved-plans { display: grid; gap: 6px; list-style: none; padding: 0; }
 .saved-plans .editor-row { gap: 4px; }
 .saved-plans .row-copy { padding: 8px 5px; }

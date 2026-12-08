@@ -157,30 +157,41 @@
 
 <dialog id="address-dialog" aria-labelledby="address-dialog-title">
     <div class="dialog-heading">
-        <div><h2 id="address-dialog-title">Confirm address</h2><p>Search for a real address, then choose the correct match.</p></div>
-        <button type="button" class="icon-button" data-close="address-dialog" aria-label="Close address dialog"><span data-icon="close" aria-hidden="true"></span></button>
+        <div><h2 id="address-dialog-title">Find a location</h2><p id="address-search-help">Search for a business, landmark, campus, or street address. Include a city, region, or country to narrow the matches.</p></div>
+        <button type="button" class="icon-button" data-close="address-dialog" aria-label="Close location search"><span data-icon="close" aria-hidden="true"></span></button>
     </div>
     <div class="dialog-body">
         <form id="address-search">
-            <label class="field-label" for="address-query">Street address</label>
+            <label class="field-label" for="address-query">Place name or street address</label>
             <div class="search-row">
-                <input id="address-query" type="search" placeholder="Street, city, state" maxlength="500" autocomplete="off" required>
+                <input id="address-query" type="search" placeholder="e.g. Walmart or 123 Main St" maxlength="500" autocomplete="off" aria-describedby="address-search-help" required>
                 <button id="search-address" class="button button-primary" type="submit">
                     <span data-icon="search" aria-hidden="true"></span> Search
                 </button>
+            </div>
+            <p id="search-preference" class="search-preference" hidden>Search favors the Johnstown, PA area. Matches can come from elsewhere.</p>
+            <div class="search-scope" id="search-scope" hidden>
+                <label class="field-label" for="search-radius">Search radius from depot</label>
+                <select id="search-radius">
+                    <option value="5">5 miles</option>
+                    <option value="10">10 miles</option>
+                    <option value="25" selected>25 miles</option>
+                    <option value="50">50 miles</option>
+                </select>
             </div>
         </form>
         <div id="stop-label-field" class="label-field">
             <label class="field-label" for="stop-label">Stop label <span>Optional</span></label>
             <input type="text" id="stop-label" maxlength="120" placeholder="e.g. Loading entrance" autocomplete="off">
         </div>
-        <p class="dialog-message" id="address-message" role="status" hidden></p>
+        <p class="dialog-message" id="address-message" role="status"></p>
         <div id="address-candidates"></div>
+        <button class="text-button" type="button" id="search-without-radius" hidden>Search without radius</button>
     </div>
     <div class="dialog-actions">
         <button type="button" class="button button-plain" data-close="address-dialog">Cancel</button>
         <button type="button" class="button button-plain" id="save-stop-label" hidden>Save label</button>
-        <button type="button" class="button button-primary" id="confirm-address" disabled>Use this address</button>
+        <button type="button" class="button button-primary" id="confirm-address" disabled>Use this location</button>
     </div>
 </dialog>
 

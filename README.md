@@ -1,6 +1,6 @@
 # RouteForge
 
-RouteForge is a local route planner for small delivery fleets. Confirm addresses, optimize routes with the Java engine, compare estimated workloads, and reopen saved plans. Dispatch Simulation is a later milestone in the [frozen v1.0 requirements](RouteForge_SRS_v1.0.md).
+RouteForge is a local route planner for small delivery fleets. Confirm places or addresses, optimize routes with the Java engine, compare estimated workloads, and reopen saved plans. Dispatch Simulation is a later milestone in the [frozen v1.0 requirements](RouteForge_SRS_v1.0.md).
 
 ## Development setup
 
@@ -33,10 +33,14 @@ RouteForge uses the current [HeiGIT endpoint](https://ask.openrouteservice.org/t
 
 ## Using the Planner
 
-1. Choose **New plan**, enter a name, and search for the depot. Select a match and choose **Use this address**. Include the city or postal code to narrow ambiguous searches.
-2. Add 1–4 drivers and 1–20 delivery stops. Confirm each address match. **Load sample** supplies a Boston plan with addresses ready to look up and confirm.
+1. Choose **New plan**, enter a name, and search for the depot by business, institution, landmark, or street address. Select a match and choose **Use this location**. The empty map starts in Johnstown, Pennsylvania. Searches without a confirmed depot favor that area while still allowing explicit locations elsewhere. Include a campus, city, or postal code to narrow ambiguous searches.
+2. Add 1–4 drivers and 1–20 delivery stops. With a confirmed depot, stop searches default to a 25-mile radius. Choose 5, 10, 25, or 50 miles, and compare the result locations and approximate straight-line distances from the depot before confirming each match. If the intended destination is missing, use **Search without radius** to repeat the query. **Load sample** supplies a Boston plan with addresses ready to look up and confirm.
 3. Choose **Optimize routes**. The app saves valid edits, requests driving costs, runs the optimizer, and draws the proposed routes. Select a driver to inspect the sequence and use **Route results** to compare the baseline and proposal.
 4. Use **Save plan** for edits and **Saved plans** to reopen a plan. A routing edit clears the current estimate until you optimize again. A name or label edit preserves the estimate.
+
+Search returns up to five relevant matches from the HeiGIT-hosted Pelias geocoder. Name searches prioritize venue records. Numbered street searches start with the original text and can try a structured lookup or a normalized spelling when the first response has no exact match. The radius limits stop searches. The default Johnstown focus and **Search without radius** influence ranking without imposing a geographic cutoff. [HeiGIT geocoder documentation](https://giscience.github.io/openrouteservice/api-reference/endpoints/geocoder/) · [Pelias search and ranking](https://github.com/pelias/documentation/blob/master/search.md)
+
+Coverage and street details depend on the provider's index. A result marked **Approximate address** can be a provider estimate, and **Unverified address** has incomplete match evidence. A road or locality alone cannot confirm a numbered address. If a verified street address is missing, try the name of the building or business and confirm it only if the returned location is the intended destination. Venue points may mark the premises generally, so check the intended entrance where that matters. [Pelias result quality](https://github.com/pelias/documentation/blob/master/result_quality.md)
 
 Driving costs are road-network estimates. Fleet distance and driving time sum the driver routes. Latest finish is the time until the last driver is expected back at the depot, including three minutes of service per delivery. The proposal is a heuristic estimate. The comparison uses the same matrix for both route sets.
 
@@ -50,11 +54,13 @@ Driving costs are road-network estimates. Fleet distance and driving time sum th
 | `PUT /api/plans/{id}` | `200` with the updated plan |
 | `DELETE /api/plans/{id}` | `204` after deleting the plan and its associated records |
 | `GET /api/geography/status` | `200` with backend configuration status and provider attribution |
-| `GET /api/geography/addresses?q=…` | `200` with address candidates, or an empty array when no address matches |
-| `POST /api/geography/confirm` | `200` with the selected address for a `{"candidateId":"…"}` request |
+| `GET /api/geography/addresses?q=…` | `200` with place or address candidates, or an empty array when no match is found |
+| `POST /api/geography/confirm` | `200` with the selected location in the existing address format for a `{"candidateId":"…"}` request |
 | `POST /api/plans/{id}/provider-optimization` | `200` with the saved plan and road geometry for a `{"routingRevision":0}` request |
 | `GET /api/plans/{id}/geometry?routingRevision=…&calculatedAt=…` | `200` with road geometry for the saved proposed routes. The optional `calculatedAt` identifies the exact saved result. |
 | `POST /api/plans/{id}/optimization` | `200` with a calculation using an explicitly supplied matrix for development or offline fixtures |
+
+For nearby searches, supply `latitude` and `longitude` together and optionally set `radiusMiles` to `5`, `10`, `25`, or `50`. With coordinates and no radius the provider can prioritize nearby matches without filtering by distance. Without coordinates it uses Johnstown as a ranking preference. Candidates include `candidateId` and `location`, plus `name`, `details`, `straightLineDistanceMeters`, `kind`, and `quality` when available. Confirmation returns the same location object used by existing plans.
 
 For `POST` and `PUT`, send `Content-Type: application/json`. A plan has one depot, 1–4 drivers, and 1–20 delivery stops. A minimal request looks like this:
 

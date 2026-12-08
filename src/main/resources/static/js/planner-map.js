@@ -1,6 +1,7 @@
 const SOURCE = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
 const OSM_ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>';
-const INITIAL_VIEW = [42.355, -71.059];
+const INITIAL_VIEW = [40.3267, -78.9220];
+const INITIAL_ZOOM = 12;
 
 export class PlannerMap {
     constructor(element, {onStop, onDriver, onUnavailable}) {
@@ -8,13 +9,16 @@ export class PlannerMap {
         this.onDriver = onDriver;
         this.onUnavailable = onUnavailable;
         this.markers = new Map();
+        this.viewRevision = 0;
         const leaflet = window.L;
         if (!leaflet) {
             onUnavailable("Reload to try the map again. You can still use the delivery list.");
             return;
         }
         this.leaflet = leaflet;
-        this.map = leaflet.map(element, {zoomControl: false}).setView(INITIAL_VIEW, 13);
+        this.map = leaflet.map(element, {zoomControl: false});
+        this.reset();
+        this.map.on("movestart", () => { this.viewRevision++; });
         this.map.attributionControl.setPrefix(false);
         leaflet.control.zoom({position: "topright"}).addTo(this.map);
         let tileLoaded = false;
@@ -124,9 +128,16 @@ export class PlannerMap {
     }
 
     fit(driverId = null) {
-        if (!this.map || !this.positions) return;
-        const positions = (driverId && this.positions.byDriver.get(driverId)) || this.positions.all;
-        if (!positions.length) return;
+        const positions = (driverId && this.positions?.byDriver.get(driverId)) || this.positions?.all;
+        this.fitPositions(positions);
+    }
+
+    centerOnDepot(depot) {
+        this.fitPositions([point(depot)]);
+    }
+
+    fitPositions(positions) {
+        if (!this.map || !positions?.length) return;
         this.map.invalidateSize();
         this.map.fitBounds(positions, {padding: [38, 40], maxZoom: 16, animate: false});
     }
@@ -139,7 +150,7 @@ export class PlannerMap {
     }
 
     reset() {
-        this.map?.setView(INITIAL_VIEW, 13, {animate: false});
+        this.map?.setView(INITIAL_VIEW, INITIAL_ZOOM, {animate: false});
     }
 }
 

@@ -10,7 +10,9 @@ import com.routeforge.domain.routing.TravelMatrix;
 import com.routeforge.provider.GeoPoint;
 import com.routeforge.provider.GeographyException;
 import com.routeforge.provider.GeographyProvider;
+import com.routeforge.provider.GeographyProvider.PlaceMatch;
 import com.routeforge.provider.RoutingLocation;
+import com.routeforge.provider.SearchArea;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -59,9 +61,9 @@ class GeographicPlanningApiTest {
         when(provider.configured()).thenReturn(true);
         when(provider.name()).thenReturn(SOURCE);
         when(provider.attribution()).thenReturn("Fixture attribution");
-        when(provider.search(DEPOT.address())).thenReturn(List.of(DEPOT));
-        when(provider.search(STOP_A.address())).thenReturn(List.of(STOP_A));
-        when(provider.search(STOP_B.address())).thenReturn(List.of(STOP_B));
+        when(provider.search(DEPOT.address(), null)).thenReturn(List.of(addressMatch(DEPOT)));
+        when(provider.search(STOP_A.address(), null)).thenReturn(List.of(addressMatch(STOP_A)));
+        when(provider.search(STOP_B.address(), null)).thenReturn(List.of(addressMatch(STOP_B)));
         when(provider.matrix(anyList())).thenAnswer(invocation -> matrix(invocation.getArgument(0)));
         when(provider.directions(anyList())).thenAnswer(invocation -> {
             List<GeoPoint> ordered = invocation.getArgument(0);
@@ -72,7 +74,7 @@ class GeographicPlanningApiTest {
     @Test
     void requiresExplicitConfirmationAndExpiresAConsumedCandidate() throws Exception {
         var choice = new PlanAddress("Depot Road, other town", 42.11, -71.12, SOURCE, "alternate");
-        when(provider.search("ambiguous")).thenReturn(List.of(DEPOT, choice));
+        when(provider.search("ambiguous", null)).thenReturn(List.of(addressMatch(DEPOT), addressMatch(choice)));
         var results = mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "ambiguous"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[1].location.address").value(choice.address()))
@@ -88,6 +90,90 @@ class GeographicPlanningApiTest {
         mvc.perform(post(PLANS).contentType(MediaType.APPLICATION_JSON).content(planBody(confirmed)))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.depot.latitude").value(42.11));
         confirm(candidate).andExpect(status().isGone()).andExpect(jsonPath("$.code").value("candidate_expired"));
+    }
+
+    @Test
+    void returnsNearbyBranchesAndSavesTheExplicitlyConfirmedPlace() throws Exception {
+        var first = new PlanAddress("Walmart, 1 Harbor Rd", 42.15, -71.1, SOURCE, "harbor");
+        var second = new PlanAddress("Walmart, 2 Market Rd", 42.3, -71.1, SOURCE, "market");
+        var distant = new PlanAddress("Walmart, 3 Forest Rd", 43.0, -71.1, SOURCE, "forest");
+        var matches = List.of(new PlaceMatch(first, "Walmart", "1 Harbor Rd"),
+                new PlaceMatch(distant, "Walmart", "3 Forest Rd"),
+                new PlaceMatch(second, "Walmart", "2 Market Rd"));
+        when(provider.search("Walmart", new SearchArea(point(DEPOT), 25))).thenReturn(matches);
+        when(provider.search("Walmart", new SearchArea(point(DEPOT), 5))).thenReturn(matches);
+
+        var results = mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "Walmart")
+                        .param("latitude", "42.1").param("longitude", "-71.1").param("radiusMiles", "25"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].name").value("Walmart"))
+                .andExpect(jsonPath("$[0].details").value("1 Harbor Rd"))
+                .andExpect(jsonPath("$[1].details").value("2 Market Rd"))
+                .andExpect(jsonPath("$[1].location.providerLocationId").value("market"))
+                .andExpect(jsonPath("$[0].straightLineDistanceMeters").isNumber())
+                .andReturn().getResponse().getContentAsString();
+        mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "Walmart")
+                        .param("latitude", "42.1").param("longitude", "-71.1").param("radiusMiles", "5"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].location.providerLocationId").value("harbor"));
+
+        String candidate = JsonPath.read(results, "$[1].candidateId");
+        String depot = searchAndConfirm(DEPOT.address());
+        String body = """
+                {"name":"Place delivery","depot":%s,"drivers":[{"name":"Dana"}],"stops":[{"location":%s}]}
+                """;
+        mvc.perform(post(PLANS).contentType(MediaType.APPLICATION_JSON).content(body.formatted(depot, addressJson(second))))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.detail").value("Look up and confirm this address before saving: " + second.address()));
+        String confirmed = confirm(candidate).andExpect(status().isOk())
+                .andExpect(jsonPath("$.provider").value(SOURCE))
+                .andExpect(jsonPath("$.providerLocationId").value("market"))
+                .andExpect(jsonPath("$.longitude").value(second.longitude()))
+                .andReturn().getResponse().getContentAsString();
+        String plan = mvc.perform(post(PLANS).contentType(MediaType.APPLICATION_JSON).content(body.formatted(depot, confirmed)))
+                .andExpect(status().isCreated()).andReturn().getResponse().getContentAsString();
+        mvc.perform(get(PLANS + "/{id}", (String) JsonPath.read(plan, "$.id")))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.stops[0].location.providerLocationId").value("market"))
+                .andExpect(jsonPath("$.stops[0].location.latitude").value(second.latitude()));
+    }
+
+    @Test
+    void supportsDepotPlaceNamesAndStreetAddressSearchWithoutARadius() throws Exception {
+        when(provider.search("City Hall", null)).thenReturn(List.of(new PlaceMatch(DEPOT, "City Hall", "Depot Road", "place", null)));
+        mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "City Hall"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].name").value("City Hall"))
+                .andExpect(jsonPath("$[0].kind").value("place"))
+                .andExpect(jsonPath("$[0].straightLineDistanceMeters").doesNotExist());
+
+        when(provider.search(STOP_B.address(), new SearchArea(point(DEPOT), 10))).thenReturn(List.of(addressMatch(STOP_B)));
+        when(provider.search(STOP_B.address(), new SearchArea(point(DEPOT), null)))
+                .thenReturn(List.of(new PlaceMatch(STOP_B, null, null, "address", "approximate")));
+        mvc.perform(get(GEOGRAPHY + "/addresses").param("q", STOP_B.address())
+                        .param("latitude", "42.1").param("longitude", "-71.1").param("radiusMiles", "10"))
+                .andExpect(status().isOk()).andExpect(content().json("[]"));
+        String matches = mvc.perform(get(GEOGRAPHY + "/addresses").param("q", STOP_B.address())
+                        .param("latitude", "42.1").param("longitude", "-71.1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].location.address").value(STOP_B.address()))
+                .andExpect(jsonPath("$[0].straightLineDistanceMeters").isNumber())
+                .andExpect(jsonPath("$[0].quality").value("approximate"))
+                .andReturn().getResponse().getContentAsString();
+        confirm(JsonPath.read(matches, "$[0].candidateId")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.providerLocationId").value(STOP_B.providerLocationId()))
+                .andExpect(jsonPath("$.quality").doesNotHaveJsonPath());
+    }
+
+    @Test
+    void rejectsInvalidSearchAreasBeforeCallingTheProvider() throws Exception {
+        mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "Walmart").param("radiusMiles", "25"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("invalid_input"));
+        mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "Walmart")
+                        .param("latitude", "42.1").param("longitude", "-71.1").param("radiusMiles", "20"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("invalid_input"));
+        mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "Walmart")
+                        .param("latitude", "91").param("longitude", "-71.1").param("radiusMiles", "25"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.code").value("invalid_input"));
+        verifyNoInteractions(provider);
     }
 
     @Test
@@ -188,7 +274,7 @@ class GeographicPlanningApiTest {
 
     @Test
     void incompletePlanNoMatchesAndMissingCredentialsReturnUsefulResponses() throws Exception {
-        when(provider.search("unmatched")).thenReturn(List.of());
+        when(provider.search("unmatched", null)).thenReturn(List.of());
         mvc.perform(get(GEOGRAPHY + "/addresses").param("q", "unmatched"))
                 .andExpect(status().isOk()).andExpect(content().json("[]"));
         mvc.perform(get(GEOGRAPHY + "/addresses").param("q", " "))
@@ -206,7 +292,7 @@ class GeographicPlanningApiTest {
                 .andExpect(jsonPath("$.attribution").value("Fixture attribution"));
         mvc.perform(get(GEOGRAPHY + "/addresses").param("q", DEPOT.address()))
                 .andExpect(status().isServiceUnavailable()).andExpect(jsonPath("$.code").value("provider_not_configured"));
-        verify(provider, never()).search(DEPOT.address());
+        verify(provider, never()).search(DEPOT.address(), null);
     }
 
     private String createConfirmedPlan() throws Exception {
@@ -257,6 +343,10 @@ class GeographicPlanningApiTest {
                 {"address":"%s","latitude":%s,"longitude":%s,"provider":"%s","providerLocationId":"%s"}
                 """.formatted(address.address(), address.latitude(), address.longitude(), address.provider(),
                 address.providerLocationId());
+    }
+
+    private static PlaceMatch addressMatch(PlanAddress address) {
+        return new PlaceMatch(address, null, null);
     }
 
     private static GeoPoint point(PlanAddress address) {

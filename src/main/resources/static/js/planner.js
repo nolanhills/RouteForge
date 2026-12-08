@@ -191,10 +191,10 @@ function showView(view) {
 
 function missingInputs() {
     if (!state.plan.name.trim()) return "Name the delivery plan.";
-    if (!isConfirmed(state.plan.depot)) return "Confirm the depot address.";
+    if (!isConfirmed(state.plan.depot)) return "Confirm the depot location.";
     if (state.plan.stops.length === 0) return "Add a delivery stop.";
     const unconfirmed = state.plan.stops.filter(stop => !isConfirmed(stop.location)).length;
-    if (unconfirmed) return "Confirm " + unconfirmed + (unconfirmed === 1 ? " delivery address." : " delivery addresses.");
+    if (unconfirmed) return "Confirm " + unconfirmed + (unconfirmed === 1 ? " delivery location." : " delivery locations.");
     if (state.plan.drivers.length === 0) return "Add a driver for this plan.";
     return "";
 }
@@ -251,15 +251,15 @@ function renderEditor() {
     const depotPanel = $("depot-content");
     if (!depot) {
         const prompt = button("button button-plain depot-prompt", null,
-            () => openAddressEditor("depot"), icon("plus"), "Find depot address");
+            () => openAddressEditor("depot"), icon("plus"), "Find depot");
         prompt.id = "edit-depot";
         prompt.disabled = state.busy;
         depotPanel.replaceChildren(prompt);
     } else {
-        const status = isConfirmed(depot) ? "Confirmed · Start and return" : "Confirm address";
+        const status = isConfirmed(depot) ? "Confirmed · Start and return" : "Confirm location";
         const copy = node("div", "row-copy", node("strong", null, depot.address),
             node("small", isConfirmed(depot) ? "" : "needs-confirmation", status));
-        const edit = rowAction("edit", "Edit depot address", () => openAddressEditor("depot"));
+        const edit = rowAction("edit", "Edit depot location", () => openAddressEditor("depot"));
         edit.id = "edit-depot";
         depotPanel.replaceChildren(node("div", "editor-row", icon("depot"), copy, edit));
     }
@@ -268,7 +268,7 @@ function renderEditor() {
     stops.forEach((stop, index) => {
         const selected = keyOf(stop) === state.selectedStop;
         const confirmed = isConfirmed(stop.location);
-        const details = confirmed ? (stop.label ? stop.location.address : "") : "Confirm address";
+        const details = confirmed ? (stop.label ? stop.location.address : "") : "Confirm location";
         const copy = button("row-copy", confirmed ? "Show stop " + (index + 1) + " on map" : "Confirm stop " + (index + 1),
             () => confirmed ? selectStop(keyOf(stop), false) : openAddressEditor("stop", index),
             node("strong", null, confirmed ? titleOf(stop) : stop.location.address),
@@ -281,7 +281,7 @@ function renderEditor() {
             node("span", "row-number", String(index + 1)), copy, node("div", "row-actions", edit, remove)));
     });
     $("stop-list").replaceChildren(stops.length ? stopList
-        : node("p", "empty-text empty-rows", "Add the addresses your drivers will visit."));
+        : node("p", "empty-text empty-rows", "Add the places your drivers will visit."));
 
     const driverList = node("ul", "editor-list");
     drivers.forEach((driver, index) => {
@@ -588,74 +588,90 @@ let confirmingAddress = false;
 function openAddressEditor(type, index = null) {
     const stop = state.plan.stops[index];
     const current = type === "depot" ? state.plan.depot : stop?.location;
-    addressEdit = {type, index, current, selection: null};
-    $("address-dialog-title").textContent = type === "depot" ? "Confirm depot address"
+    const depot = type === "stop" && isConfirmed(state.plan.depot) ? state.plan.depot : null;
+    lookupToken++;
+    addressEdit = {type, index, current, depot};
+    $("address-dialog-title").textContent = type === "depot" ? "Find depot"
         : stop ? "Edit delivery stop" : "Add delivery stop";
-    $("address-query").value = current?.address || "";
+    const query = $("address-query");
+    query.value = current?.address || "";
+    query.setAttribute("aria-describedby", depot ? "address-search-help" : "address-search-help search-preference");
+    $("search-preference").hidden = Boolean(depot);
+    $("search-scope").hidden = !depot;
+    $("search-radius").disabled = confirmingAddress;
     $("stop-label-field").hidden = type === "depot";
     $("stop-label").value = stop?.label || "";
     $("save-stop-label").hidden = type === "depot" || !isConfirmed(current);
-    $("save-stop-label").disabled = false;
-    $("search-address").disabled = false;
-    $("confirm-address").disabled = true;
-    $("address-candidates").replaceChildren();
-    addressMessage(state.geo?.configured ? "" : "Address lookup requires a configured routing service.");
+    $("save-stop-label").disabled = confirmingAddress;
+    $("search-address").disabled = confirmingAddress;
+    clearAddressMatches();
+    addressMessage(state.geo?.configured ? "" : "Location search requires a configured routing service.");
     $("address-dialog").showModal();
-    $("address-query").focus();
+    query.focus();
 }
 
 function addressMessage(message, kind = "") {
-    $("address-message").hidden = !message;
     $("address-message").dataset.kind = kind;
     $("address-message").textContent = message;
 }
 
-$("address-query").addEventListener("input", () => {
-    lookupToken++;
-    if (!addressEdit) return;
+function clearAddressMatches() {
     addressEdit.selection = null;
     $("address-candidates").replaceChildren();
     $("confirm-address").disabled = true;
+    $("search-without-radius").hidden = true;
+}
+
+function invalidateAddressSearch() {
+    if (!addressEdit) return;
+    lookupToken++;
+    clearAddressMatches();
     $("search-address").disabled = confirmingAddress;
     $("save-stop-label").disabled = $("address-query").value.trim() !== addressEdit.current?.address;
-    addressMessage("");
-});
-$("address-search").addEventListener("submit", async event => {
+    addressMessage(state.geo?.configured ? "" : "Location search requires a configured routing service.");
+}
+
+$("address-query").addEventListener("input", invalidateAddressSearch);
+$("search-radius").addEventListener("change", invalidateAddressSearch);
+$("address-search").addEventListener("submit", event => {
     event.preventDefault();
+    searchForLocations(true);
+});
+$("search-without-radius").addEventListener("click", () => searchForLocations(false));
+
+async function searchForLocations(useRadius) {
     const query = $("address-query").value.trim();
     if (!addressEdit || confirmingAddress) return;
     if (!query) {
-        addressMessage("Enter a street address to search.", "error");
+        addressMessage("Enter a place name or street address.", "error");
         return;
     }
+    const parameters = new URLSearchParams({q: query});
+    const depot = addressEdit.depot;
+    const radius = depot && useRadius ? $("search-radius").value : null;
+    if (depot) {
+        parameters.set("latitude", depot.latitude);
+        parameters.set("longitude", depot.longitude);
+        if (radius) parameters.set("radiusMiles", radius);
+    }
     const token = ++lookupToken;
-    addressEdit.selection = null;
-    $("confirm-address").disabled = true;
+    clearAddressMatches();
     $("search-address").disabled = true;
-    $("address-candidates").replaceChildren();
     addressMessage("Searching for matches…");
     try {
-        const candidates = await request("/geography/addresses?q=" + encodeURIComponent(query));
+        const candidates = await request("/geography/addresses?" + parameters);
         if (token !== lookupToken || !$("address-dialog").open) return;
+        $("search-without-radius").hidden = !radius;
         if (!candidates.length) {
-            addressMessage("No matches. Try including the street number, city, and postal code.");
+            addressMessage(radius
+                ? `No reliable matches within ${radius} miles of the depot. Try a wider radius or search without radius.`
+                : "No reliable matches found. Check the street number or add a campus, city, or postal code.");
             return;
         }
-        addressMessage("");
-        const list = node("fieldset", "candidate-list", node("legend", null, "Choose an address match"));
-        candidates.forEach(candidate => {
-            const label = node("label", "candidate");
-            const radio = node("input");
-            radio.type = "radio";
-            radio.name = "address-candidate";
-            radio.value = candidate.candidateId;
-            radio.addEventListener("change", () => {
-                addressEdit.selection = candidate.candidateId;
-                $("confirm-address").disabled = false;
-            });
-            label.append(radio, node("strong", null, candidate.location.address));
-            list.append(label);
-        });
+        const review = candidates.length > 1 ? "Compare the addresses or branches before choosing a match." : "";
+        const scope = depot && !radius ? "Matches may be outside the selected radius." : "";
+        addressMessage([review, scope].filter(Boolean).join(" "));
+        const list = node("fieldset", "candidate-list", node("legend", null, "Choose a match"), ...candidates.map(locationCandidate));
         $("address-candidates").replaceChildren(list);
         list.querySelector("input")?.focus();
     } catch (error) {
@@ -663,33 +679,75 @@ $("address-search").addEventListener("submit", async event => {
     } finally {
         if (token === lookupToken) $("search-address").disabled = false;
     }
-});
+}
+
+function locationCandidate(candidate) {
+    const title = candidate.name || candidate.location.address;
+    const details = candidate.details || candidate.location.address;
+    const copy = node("span", "candidate-copy", node("strong", null, title));
+    if (details !== title) {
+        copy.append(node("span", "candidate-details", details));
+    } else if (candidate.name) {
+        copy.append(node("span", "candidate-details", "Address details unavailable"));
+    }
+    if (candidate.kind === "place") {
+        copy.append(node("span", "candidate-type", "Place"));
+    }
+    if (candidate.kind === "address" || candidate.quality) {
+        const quality = candidate.quality;
+        const description = quality === "exact" ? "Exact address match"
+            : quality === "approximate" ? "Approximate address · verify the location"
+            : "Unverified address · check the details";
+        const kind = node("span", "candidate-type", description);
+        kind.dataset.quality = quality || "unverified";
+        copy.append(kind);
+    }
+    if (Number.isFinite(candidate.straightLineDistanceMeters)) {
+        copy.append(node("span", "candidate-proximity",
+            formatDistance(candidate.straightLineDistanceMeters) + " straight-line from depot"));
+    }
+    const radio = node("input");
+    radio.type = "radio";
+    radio.name = "address-candidate";
+    radio.value = candidate.candidateId;
+    radio.addEventListener("change", () => {
+        addressEdit.selection = candidate.candidateId;
+        $("confirm-address").disabled = false;
+    });
+    return node("label", "candidate", radio, copy);
+}
 
 $("confirm-address").addEventListener("click", async () => {
     if (confirmingAddress || !addressEdit?.selection) return;
     confirmingAddress = true;
     const edit = addressEdit;
+    const matches = $("address-candidates").querySelector("fieldset");
+    matches.disabled = true;
     $("confirm-address").disabled = true;
     $("address-query").disabled = true;
+    $("search-radius").disabled = true;
     $("search-address").disabled = true;
+    $("search-without-radius").disabled = true;
     $("save-stop-label").disabled = true;
-    addressMessage("Confirming address…");
+    addressMessage("Confirming location…");
     try {
         const result = await request("/geography/confirm", {method: "POST", payload: {candidateId: edit.selection}});
         if (addressEdit === edit && $("address-dialog").open) acceptLocation(edit, result);
     } catch (error) {
         if (addressEdit === edit && $("address-dialog").open) {
-            addressMessage(error.status === 410 ? "This match expired. Search again and choose the correct address." : error.message, "error");
+            addressMessage(error.status === 410 ? "This match expired. Search again and choose the correct location." : error.message, "error");
             if (error.status === 410) {
-                $("address-candidates").replaceChildren();
-                edit.selection = null;
+                clearAddressMatches();
             }
             $("confirm-address").disabled = !edit.selection;
         }
     } finally {
         confirmingAddress = false;
+        matches.disabled = false;
         $("address-query").disabled = false;
+        $("search-radius").disabled = false;
         $("search-address").disabled = false;
+        $("search-without-radius").disabled = false;
         $("save-stop-label").disabled = $("address-query").value.trim() !== addressEdit?.current?.address;
     }
 });
@@ -699,8 +757,9 @@ function sameLocation(a, b) {
 }
 
 function acceptLocation(edit, location) {
+    const locationChanged = !sameLocation(edit.current, location);
     if (edit.type === "depot") {
-        if (!sameLocation(state.plan.depot, location)) {
+        if (locationChanged) {
             state.plan.depot = location;
             markDirty(true);
         }
@@ -712,11 +771,10 @@ function acceptLocation(edit, location) {
             markDirty(true);
         } else {
             const stop = state.plan.stops[edit.index];
-            const changed = !sameLocation(stop.location, location);
-            if (changed || stop.label !== label) {
+            if (locationChanged || stop.label !== label) {
                 stop.location = location;
                 stop.label = label;
-                markDirty(changed);
+                markDirty(locationChanged);
             }
         }
     }
@@ -724,7 +782,10 @@ function acceptLocation(edit, location) {
     render();
     const target = edit.type === "depot" ? "edit-depot" : "add-stop";
     $(target)?.focus();
-    routeMap.fit();
+    if (locationChanged) {
+        if (edit.type === "depot") routeMap.centerOnDepot(location);
+        else routeMap.fit();
+    }
 }
 
 $("save-stop-label").addEventListener("click", () => {
@@ -832,6 +893,7 @@ $("optimize-plan").addEventListener("click", () => exclusive("optimizing", async
 async function loadGeometry() {
     const plan = state.plan;
     if (!plan.id || !plan.optimization || state.stale) return;
+    const viewRevision = routeMap.viewRevision;
     state.geometryProblem = "Loading saved route lines…";
     renderResults();
     try {
@@ -841,7 +903,7 @@ async function loadGeometry() {
         state.geometry = geometry;
         state.geometryProblem = geometry.length ? "" : "Road geometry is unavailable for this estimate.";
         renderMap();
-        routeMap.fit(state.selectedDriver);
+        if (routeMap.viewRevision === viewRevision) routeMap.fit(state.selectedDriver);
     } catch (error) {
         if (state.stale || !sameEstimate(plan, state.plan)) return;
         state.geometryProblem = error.status === 409 ? "The saved routes changed. Reopen this plan to load the current result." : error.message;
