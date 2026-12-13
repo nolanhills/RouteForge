@@ -1,0 +1,434 @@
+import {incidentNames, incidentPresets, incidentStatuses, newIncidents} from "./dispatch-incidents.js";
+import {DispatchMap} from "./dispatch-map.js";
+import {DispatchSession} from "./dispatch-session.js";
+import {button, colorOf, fillIcons, icon, node, notify} from "./workspace-ui.js";
+
+fillIcons();
+const $ = id => document.getElementById(id);
+const apiBase = document.body.dataset.apiBase + "/dispatch";
+const shiftStatus = {
+    READY: ["Ready", "Start", "START", "play"],
+    RUNNING: ["Running", "Pause", "PAUSE", "pause"],
+    PAUSED: ["Paused", "Resume", "RESUME", "play"],
+    COMPLETED: ["Completed", "Start", null, "play"]
+};
+const driverStatus = {
+    READY: "Ready", EN_ROUTE: "En Route", DELAYED: "Delayed", IMMOBILIZED: "Immobilized",
+    SERVICING: "Servicing", UNAVAILABLE: "Unavailable", FINISHED: "Finished"
+};
+const distanceFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 1});
+const delayFormat = new Intl.NumberFormat(undefined, {maximumFractionDigits: 2});
+const presetSelect = $("incident-preset");
+const seedInput = $("shift-seed");
+const forcedSelect = $("forced-incident");
+
+const map = new DispatchMap($("route-map"), message => {
+    $("dispatch-map-unavailable").hidden = !message;
+    $("dispatch-map-unavailable-text").textContent = message;
+});
+const driverCards = new Map();
+const speeds = [...$("shift-speeds").querySelectorAll("button")];
+const plansDialog = $("dispatch-plans-dialog");
+let scenario;
+let planListRevision = 0;
+const session = new DispatchSession({
+    request, onLoad: renderScenario, onSnapshot: renderSnapshot, onBusy: renderControls,
+    onError: error => notify(error.message, "error")
+});
+
+async function request(path, {method = "GET", payload, signal, keepalive} = {}) {
+    let response;
+    try {
+        response = await fetch(apiBase + path, {
+            method, signal, keepalive, cache: "no-store",
+            headers: {
+                Accept: "application/json, application/problem+json",
+                ...(payload === undefined ? {} : {"Content-Type": "application/json"})
+            },
+            body: payload === undefined ? undefined : JSON.stringify(payload)
+        });
+    } catch (error) {
+        if (signal?.aborted) throw error;
+        throw new Error("RouteForge could not reach the local server. Check that it is running and try again.");
+    }
+    if (response.status === 204) return undefined;
+    const data = await response.json().catch(() => null);
+    if (!response.ok || data === null) {
+        const error = new Error(data?.detail || "This dispatch request could not be completed. Try again in a moment.");
+        error.status = response.status;
+        throw error;
+    }
+    return data;
+}
+
+function renderScenario(loaded, attribution) {
+    scenario = loaded;
+    map.load(scenario, attribution);
+    $("dispatch-map-empty").hidden = Boolean(scenario);
+    $("dispatch-map-subtitle").textContent = scenario
+        ? scenario.planName + " · Simulated driver positions"
+        : "Simulated driver positions";
+
+    driverCards.clear();
+    clearSeedInput();
+    const driverList = $("dispatch-driver-list");
+    driverList.replaceChildren();
+    $("dispatch-driver-count").textContent = scenario ? String(scenario.assignments.length) : "";
+    $("dispatch-drivers-empty").hidden = Boolean(scenario);
+    for (const [index, assignment] of (scenario?.assignments || []).entries()) {
+        const {driverId, name, legs} = assignment;
+        const swatch = node("span", "dispatch-driver-swatch");
+        swatch.style.setProperty("--route-color", colorOf(index));
+        swatch.setAttribute("aria-hidden", "true");
+        const status = node("span", "status-badge");
+        const locate = button("icon-button", "Locate " + name + " on map", () => map.locate(driverId), icon("focus"));
+        locate.hidden = !map.ready;
+        const heading = node("div", "dispatch-driver-heading", swatch, node("h3", null, name), status, locate);
+        const destination = node("strong");
+        const target = node("p", "dispatch-destination", destination);
+        const progress = node("span");
+        const eta = node("span");
+        const metrics = node("div", "dispatch-driver-metrics", progress, eta);
+        const incident = node("p", "dispatch-driver-incident");
+        const outstanding = node("p", "dispatch-driver-outstanding");
+        incident.hidden = outstanding.hidden = true;
+        const element = node("li", "dispatch-driver-card", heading, target, metrics, incident, outstanding);
+        driverCards.set(driverId, {
+            status, destination, progress, eta, incident, outstanding, element,
+            name, stopNames: new Map(legs.map(({destination}) => [destination.id, destination.name])),
+            assigned: Boolean(legs.length)
+        });
+        driverList.append(element);
+    }
+    $("dispatch-events").replaceChildren();
+    $("dispatch-incidents").replaceChildren();
+}
+
+function renderControls() {
+    const snapshot = session.snapshot;
+    const [label, action, command, actionIcon] = shiftStatus[snapshot?.status] || ["No plan", "Start", null, "play"];
+    const status = $("shift-status");
+    const incomplete = snapshot?.summary?.outcome === "INCOMPLETE";
+    status.textContent = incomplete ? "Incomplete" : label;
+    status.dataset.state = incomplete ? "incomplete" : snapshot?.status.toLowerCase() || "empty";
+    const shiftAction = $("shift-action");
+    if ($("shift-action-label").textContent !== action) {
+        shiftAction.firstElementChild.replaceWith(icon(actionIcon));
+        $("shift-action-label").textContent = action;
+    }
+    shiftAction.disabled = session.busy || !command;
+    $("shift-reset").disabled = session.busy || !snapshot || (snapshot.status === "READY" && snapshot.speed === 1);
+    $("dispatch-fit-map").disabled = !scenario || !map.ready;
+    $("open-dispatch-plans").disabled = session.busy;
+    for (const speed of speeds) {
+        speed.disabled = session.busy || !snapshot || snapshot.status === "COMPLETED";
+        speed.setAttribute("aria-pressed", String(Number(speed.dataset.speed) === (snapshot?.speed || 1)));
+    }
+    const settingsLocked = session.busy || snapshot?.status !== "READY";
+    presetSelect.disabled = seedInput.disabled = $("new-seed").disabled = settingsLocked;
+    forcedSelect.disabled = settingsLocked || !snapshot?.developmentIncidentsEnabled;
+    $("apply-seed").disabled = settingsLocked || !seedInput.value.trim();
+}
+
+function renderSettings(snapshot) {
+    const preset = snapshot?.preset || "REALISTIC";
+    presetSelect.value = preset;
+    setText($("incident-preset-help"), incidentPresets[preset].help);
+    setText($("active-seed"), snapshot?.seed ?? "—");
+    $("dispatch-development-settings").hidden = !snapshot?.developmentIncidentsEnabled;
+    forcedSelect.value = snapshot?.forcedIncident || "";
+}
+
+async function configureIncidents(seed) {
+    const applied = await session.command("CONFIGURE_INCIDENTS", {
+        preset: presetSelect.value, seed, forcedIncident: forcedSelect.value || undefined
+    });
+    renderSettings(session.snapshot);
+    return applied;
+}
+
+async function applySeed() {
+    const value = seedInput.value.trim();
+    if (!value) return true;
+    const parsed = /^[+-]?\d+$/.test(value) ? BigInt(value) : null;
+    if (parsed === null || parsed < -(2n ** 63n) || parsed >= 2n ** 63n) {
+        seedInput.setCustomValidity("Enter a whole number from −9223372036854775808 to 9223372036854775807.");
+        seedInput.reportValidity();
+        return false;
+    }
+    if (!await configureIncidents(parsed.toString())) return false;
+    clearSeedInput();
+    renderControls();
+    return true;
+}
+
+function clearSeedInput() {
+    seedInput.value = "";
+    seedInput.setCustomValidity("");
+}
+
+function timecode(milliseconds) {
+    const seconds = Math.floor(milliseconds / 1000);
+    return [Math.floor(seconds / 3600), Math.floor(seconds / 60) % 60, seconds % 60]
+        .map(value => String(value).padStart(2, "0")).join(":");
+}
+
+function setClock(time, milliseconds) {
+    const text = timecode(milliseconds);
+    if (time.textContent !== text) {
+        time.textContent = text;
+        time.dateTime = "PT" + Math.floor(milliseconds / 1000) + "S";
+    }
+}
+
+function updateDrivers(snapshot) {
+    map.update(snapshot.drivers, driverStatus);
+    for (const driver of snapshot.drivers) {
+        const card = driverCards.get(driver.driverId);
+        const completed = driver.completedStopIds.length;
+        const remaining = driver.remainingStopIds.length;
+        setText(card.status, driverStatus[driver.state]);
+        card.status.dataset.state = card.element.dataset.state = driver.state.toLowerCase();
+        const destination = destinationLabel(driver);
+        setText(card.destination, destination || (card.assigned ? "At depot" : "No deliveries assigned"));
+        setText(card.progress, completed + " done · " + remaining + " left");
+        const estimate = driver.estimatedCompletionMillis;
+        setText(card.eta, !card.assigned ? "" : driver.finishedAtMillis != null
+            ? "Returned " + timecode(driver.finishedAtMillis)
+            : estimate == null ? "No completion ETA" : "ETA " + timecode(estimate));
+        card.incident.hidden = !driver.activeIncidentType;
+        setText(card.incident, incidentNames[driver.activeIncidentType] || "");
+        card.outstanding.hidden = driver.state !== "UNAVAILABLE" || !remaining;
+        if (!card.outstanding.hidden) {
+            const names = driver.remainingStopIds.map(id => card.stopNames.get(id));
+            setText(card.outstanding, "Undelivered · " + names.join(", "));
+        }
+    }
+}
+
+function destinationLabel(driver) {
+    if (driver.state === "UNAVAILABLE") {
+        return driver.activeIncidentType === "SICK_DRIVER" ? "Unavailable before departure" : "Stopped on route";
+    }
+    if (!driver.destination) return null;
+    if (driver.destination.id === scenario.depot.id) return "Returning to depot";
+    return (driver.state === "SERVICING" ? "At " : "Next · ") + driver.destination.name;
+}
+
+function setText(element, text) {
+    if (element.textContent !== text) element.textContent = text;
+}
+
+function updateEvents(events) {
+    const panel = $("dispatch-events");
+    if (panel.childElementCount > events.length) panel.replaceChildren();
+    $("dispatch-events-empty").hidden = Boolean(events.length);
+    panel.hidden = !events.length;
+    const atBottom = panel.scrollHeight - (panel.scrollTop + panel.clientHeight) < 16;
+    for (const event of events.slice(panel.childElementCount)) {
+        const time = node("time");
+        setClock(time, event.elapsedMillis);
+        const row = node("li", null, time, node("span", null, event.message));
+        if (event.type?.startsWith("INCIDENT_")) row.dataset.incident = "";
+        panel.append(row);
+    }
+    if (atBottom) panel.scrollTop = panel.scrollHeight;
+}
+
+function updateIncidents(snapshot, previous) {
+    const incidents = snapshot?.incidents || [];
+    const before = previous?.incidents || [];
+    const intervention = incidents.filter(incident => incident.status === "REQUIRES_INTERVENTION").length;
+    const counts = (snapshot?.activeIncidents ?? 0) + " active · " + (snapshot?.resolvedIncidents ?? 0) + " resolved";
+    setText($("incident-counts"), counts + (intervention ? " · " + intervention + " require intervention" : ""));
+    $("dispatch-incidents-empty").hidden = Boolean(incidents.length);
+    const list = $("dispatch-incidents");
+    list.hidden = !incidents.length;
+    if (!incidents.length) {
+        list.replaceChildren();
+        return;
+    }
+    if (incidents.length === before.length && list.childElementCount === incidents.length
+        && incidents.every(({id, status, recoveryAtMillis}, index) =>
+            id === before[index].id && status === before[index].status && recoveryAtMillis === before[index].recoveryAtMillis)) {
+        return;
+    }
+    const ordered = [...incidents].reverse().sort((left, right) =>
+        Number(left.status === "RESOLVED") - Number(right.status === "RESOLVED"));
+    const rows = ordered.map(incident => {
+        const status = node("span", "status-badge", incidentStatuses[incident.status]);
+        status.dataset.state = incident.status.toLowerCase();
+        const heading = node("div", "dispatch-section-line", node("strong", null, incidentNames[incident.type]), status);
+        const occurred = node("time");
+        setClock(occurred, incident.occurredAtMillis);
+        const detail = node("p", null, driverCards.get(incident.driverId)?.name || "Driver", " · ", occurred);
+        if (incident.status === "ACTIVE" && incident.recoveryAtMillis != null) {
+            const recovery = node("time");
+            setClock(recovery, incident.recoveryAtMillis);
+            detail.append(" · Est. recovery ", recovery);
+        }
+        return node("li", null, heading, detail);
+    });
+    list.replaceChildren(...rows);
+}
+
+function updateSummary(summary, snapshot) {
+    $("shift-summary").hidden = !summary;
+    if (!summary) return;
+    const incomplete = summary.outcome === "INCOMPLETE";
+    const outcome = $("summary-outcome");
+    outcome.dataset.state = incomplete ? "incomplete" : "complete";
+    outcome.textContent = incomplete ? "Incomplete" : "Complete";
+    const unavailable = summary.unavailableDrivers ?? 0;
+    const idle = summary.driverCount - summary.driversReturned - unavailable;
+    const returned = summary.driversReturned === 1 ? " driver returned" : " drivers returned";
+    const returnedNames = snapshot.drivers.filter(driver => driver.state === "FINISHED" && driverCards.get(driver.driverId)?.assigned)
+        .map(driver => driver.name);
+    const unavailableNames = snapshot.drivers.filter(driver => driver.state === "UNAVAILABLE").map(driver => driver.name);
+    const names = drivers => drivers.length ? " (" + drivers.join(", ") + ")" : "";
+    $("summary-returns").textContent = summary.driversReturned + returned + names(returnedNames)
+        + " · " + unavailable + " unavailable" + names(unavailableNames) + (idle ? " · " + idle + " unassigned" : "");
+    $("summary-deliveries").textContent = summary.completedStops + " / " + summary.totalStops;
+    $("summary-undelivered").textContent = summary.undeliveredStops ?? summary.totalStops - summary.completedStops;
+    $("summary-planned").textContent = summary.plannedCompletionMillis == null ? "—" : timecode(summary.plannedCompletionMillis);
+    const difference = summary.completionDifferenceMillis;
+    $("summary-difference").textContent = difference == null ? "—"
+        : difference === 0 ? "On plan" : timecode(Math.abs(difference)) + (difference > 0 ? " later" : " earlier");
+    $("summary-distance").textContent = distanceFormat.format(summary.totalDistanceMeters / 1609.344) + " mi";
+    $("summary-driving").textContent = timecode(summary.totalDriveMillis);
+    $("summary-service").textContent = timecode(summary.totalServiceMillis);
+    $("summary-elapsed").textContent = timecode(summary.elapsedMillis);
+    $("summary-incidents").textContent = summary.incidentCount ?? 0;
+    $("summary-delay").textContent = delayFormat.format((summary.incidentDelayMillis ?? 0) / 60000);
+    const breakdown = Object.entries(incidentNames).flatMap(([type, name]) => {
+        const count = summary.incidentsByType?.[type];
+        return count ? [name + " × " + count] : [];
+    });
+    $("summary-incident-breakdown").hidden = !breakdown.length;
+    $("summary-incident-breakdown").textContent = breakdown.join(" · ");
+    const forced = incidentNames[summary.forcedIncident];
+    $("summary-settings").textContent = incidentPresets[summary.preset || snapshot.preset || "REALISTIC"].name
+        + " · Seed " + (summary.seed ?? snapshot.seed ?? "—") + (forced ? " · Forced incident " + forced : "");
+}
+
+function renderSnapshot(snapshot, previous) {
+    const clock = $("shift-clock");
+    setClock(clock, snapshot?.elapsedMillis || 0);
+    const progress = $("fleet-progress");
+    progress.max = snapshot?.totalStops || 1;
+    progress.value = snapshot?.completedStops || 0;
+    setText($("fleet-progress-label"), snapshot ? snapshot.completedStops + " / " + snapshot.totalStops : "—");
+    if (snapshot) updateDrivers(snapshot);
+    updateEvents(snapshot?.events || []);
+    updateIncidents(snapshot, previous);
+    updateSummary(snapshot?.summary, snapshot);
+    updateNotifications(snapshot, previous);
+    renderSettings(snapshot);
+    renderControls();
+}
+
+function updateNotifications(snapshot, previous) {
+    if (snapshot?.status === "READY" && previous?.status && previous.status !== "READY") notify();
+    const occurrences = newIncidents(snapshot?.incidents || [], previous?.incidents || []);
+    const messages = occurrences.slice(0, 2).map(incident =>
+        incidentNames[incident.type] + " · " + (driverCards.get(incident.driverId)?.name || "Driver") + ".");
+    if (occurrences.length > 2) messages.push((occurrences.length - 2) + " more in the incident center.");
+    const incomplete = snapshot?.summary?.outcome === "INCOMPLETE";
+    if (snapshot?.status === "COMPLETED" && previous?.status !== "COMPLETED") {
+        messages.push(incomplete ? "Shift ended incomplete. Review the final summary."
+            : "Shift completed. The final summary is available below the map.");
+    }
+    if (messages.length) notify(messages.join(" "), occurrences.length || incomplete ? "warning" : "success");
+}
+
+async function showPlans() {
+    if (!plansDialog.open) plansDialog.showModal();
+    const revision = ++planListRevision;
+    const panel = $("dispatch-plans");
+    panel.replaceChildren(node("p", "empty-text", "Loading optimized plans…"));
+    try {
+        const plans = await request("/plans");
+        if (revision !== planListRevision || !plansDialog.open) return;
+        if (!plans.length) {
+            panel.replaceChildren(node("p", "empty-text", "No optimized plans yet. Optimize a delivery plan in Planner first."));
+            return;
+        }
+        const list = node("ul", "saved-plans");
+        for (const plan of plans) {
+            const choose = button("button button-plain dispatch-plan-choice", null, () => loadPlan(plan),
+                node("span", null, plan.name), icon("arrow"));
+            list.append(node("li", null, choose));
+        }
+        panel.replaceChildren(list);
+    } catch (error) {
+        if (revision !== planListRevision || !plansDialog.open) return;
+        panel.replaceChildren(node("p", "dialog-message", error.message),
+            button("text-button", null, showPlans, "Reload optimized plans"));
+    }
+}
+
+async function loadPlan(plan) {
+    if (hasProgress() && !window.confirm("Replace the current simulation and discard its progress?")) return;
+    plansDialog.close();
+    notify("Loading road routes for " + plan.name + "…");
+    if (await session.load(plan.id)) {
+        notify(plan.name + " is ready to simulate.", "success");
+    } else {
+        notify();
+    }
+}
+
+function hasProgress() {
+    return Boolean(session.snapshot && session.snapshot.status !== "READY");
+}
+
+$("open-dispatch-plans").addEventListener("click", showPlans);
+$("close-dispatch-plans").addEventListener("click", () => plansDialog.close());
+$("dispatch-fit-map").addEventListener("click", () => map.fit());
+$("shift-action").addEventListener("click", async () => {
+    const command = shiftStatus[session.snapshot?.status]?.[2];
+    if (command && (command !== "START" || await applySeed())) session.command(command);
+});
+$("shift-reset").addEventListener("click", () => {
+    if (!hasProgress() || window.confirm("Reset the clock and discard this simulation's progress?")) {
+        session.command("RESET");
+    }
+});
+for (const speed of speeds) {
+    speed.addEventListener("click", () => {
+        const value = Number(speed.dataset.speed);
+        if (value !== session.snapshot?.speed) session.command("SET_SPEED", {speed: value});
+    });
+}
+presetSelect.addEventListener("change", () => configureIncidents());
+forcedSelect.addEventListener("change", () => configureIncidents());
+seedInput.addEventListener("input", () => {
+    seedInput.setCustomValidity("");
+    renderControls();
+});
+$("shift-seed-form").addEventListener("submit", event => {
+    event.preventDefault();
+    applySeed();
+});
+$("new-seed").addEventListener("click", async () => {
+    if (await session.command("NEW_SEED")) {
+        clearSeedInput();
+        renderControls();
+    }
+});
+document.querySelector("[data-keep-workspace]").addEventListener("click", event => {
+    if (!(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) event.preventDefault();
+});
+window.addEventListener("beforeunload", event => {
+    if (["RUNNING", "PAUSED"].includes(session.snapshot?.status)) {
+        event.preventDefault();
+        event.returnValue = true;
+    }
+});
+window.addEventListener("pagehide", () => session.clear(false));
+window.addEventListener("pageshow", event => {
+    if (event.persisted) {
+        session.clear();
+        notify();
+    }
+});

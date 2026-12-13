@@ -1,0 +1,154 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {DispatchSession} from "../../main/resources/static/js/dispatch-session.js";
+import {newIncidents} from "../../main/resources/static/js/dispatch-incidents.js";
+
+const state = (status, elapsedMillis = 0, speed = 1) => ({status, elapsedMillis, speed});
+const ready = state("READY");
+const opened = id => ({id, scenario: {planId: id}, snapshot: ready});
+const nextTask = () => new Promise(resolve => setImmediate(resolve));
+
+function fixture(reply) {
+    const calls = [];
+    const snapshots = [];
+    const errors = [];
+    const timers = new Map();
+    const session = new DispatchSession({
+        request: async (path, options) => {
+            calls.push({path, ...options});
+            return reply(path, options);
+        },
+        onLoad() {},
+        onSnapshot(snapshot) { snapshots.push(snapshot); },
+        onBusy() {},
+        onError(error) { errors.push(error.message); },
+        schedule(callback, delay) {
+            const timer = Symbol();
+            timers.set(timer, {callback, delay});
+            return timer;
+        },
+        cancel(timer) { timers.delete(timer); }
+    });
+    function tick() {
+        const [timer, task] = timers.entries().next().value;
+        timers.delete(timer);
+        task.callback();
+    }
+    return {session, calls, snapshots, errors, timers, tick};
+}
+
+test("uses server snapshots for time, cancels polling while paused, and stops when completed", async () => {
+    const running = state("RUNNING", 0, 30);
+    const paused = state("PAUSED", 9500, 30);
+    const resumed = state("RUNNING", 9500, 30);
+    const done = state("COMPLETED", 15000, 30);
+    const {session, snapshots, timers, tick} = fixture((path, {payload} = {}) => {
+        if (path === "/simulations") return opened("shift");
+        if (path.endsWith("/commands")) return {START: running, PAUSE: paused, RESUME: resumed, RESET: ready}[payload.command];
+        return done;
+    });
+    await session.load("plan");
+    assert.equal(timers.size, 0);
+    await session.command("START");
+    assert.equal(timers.size, 1);
+    await session.command("PAUSE");
+    assert.equal(timers.size, 0);
+    await session.command("RESUME");
+    tick();
+    await nextTask();
+    assert.equal(timers.size, 0);
+    await session.command("RESET");
+    assert.deepEqual(snapshots, [ready, running, paused, resumed, done, ready]);
+});
+
+test("rejects double actions and ignores a poll returned after a newer command", async () => {
+    let releasePoll;
+    const running = state("RUNNING", 0);
+    const paused = state("PAUSED", 100);
+    const {session, calls, snapshots, timers, tick} = fixture((path, {payload} = {}) => {
+        if (path === "/simulations") return opened("shift");
+        if (path.endsWith("/commands")) return payload.command === "START" ? running : paused;
+        return new Promise(resolve => { releasePoll = resolve; });
+    });
+    await session.load("plan");
+    await Promise.all([session.command("START"), session.command("START")]);
+    assert.equal(calls.filter(call => call.payload?.command === "START").length, 1);
+    tick();
+    await session.command("PAUSE");
+    assert.equal(calls[2].signal.aborted, true);
+    releasePoll(state("RUNNING", 50));
+    await nextTask();
+    assert.deepEqual(snapshots, [ready, running, paused]);
+    assert.equal(timers.size, 0);
+});
+
+test("releases active and late-created sessions when leaving the workspace", async () => {
+    let finishLoading;
+    const {session, calls, snapshots, timers} = fixture((path, {method, payload} = {}) => {
+        if (method === "DELETE") return;
+        if (payload.planId === "first") return opened("first");
+        return new Promise(resolve => { finishLoading = resolve; });
+    });
+    await session.load("first");
+    const second = session.load("second");
+    session.clear(false);
+    finishLoading(opened("second"));
+    await second;
+    assert.deepEqual(calls.filter(call => call.method === "DELETE").map(call => [call.path, call.keepalive]),
+        [["/simulations/first", true], ["/simulations/second", true]]);
+    assert.deepEqual(snapshots, [ready]);
+    assert.equal(timers.size, 0);
+});
+
+test("backs off failed polls and clears an expired simulation", async () => {
+    let failedOnce = false;
+    const {session, snapshots, errors, timers, tick} = fixture((path, {method} = {}) => {
+        if (method === "DELETE") return;
+        if (path === "/simulations") return opened("shift");
+        if (path.endsWith("/commands")) return state("RUNNING");
+        if (!failedOnce) {
+            failedOnce = true;
+            throw new Error("Connection unavailable");
+        }
+        throw Object.assign(new Error("Shift expired"), {status: 404});
+    });
+    await session.load("plan");
+    await session.command("START");
+    tick();
+    await nextTask();
+    assert.equal([...timers.values()][0].delay, 1500);
+    tick();
+    await nextTask();
+    assert.deepEqual(errors, ["Connection unavailable", "This simulation is no longer available. Load the optimized plan again."]);
+    assert.equal(snapshots.at(-1), null);
+    assert.equal(timers.size, 0);
+});
+
+test("uses server-confirmed incident settings and sends seed overrides without rounding", async () => {
+    const configured = {...ready, preset: "STRESS_TEST", seed: "-9223372036854775808"};
+    const generated = {...configured, seed: "9223372036854775807"};
+    const {session, calls, snapshots, timers} = fixture((path, {payload} = {}) => {
+        if (path === "/simulations") return opened("shift");
+        return payload.command === "NEW_SEED" ? generated : configured;
+    });
+    await session.load("plan");
+    assert.equal(await session.command("CONFIGURE_INCIDENTS", {preset: configured.preset, seed: configured.seed}), true);
+    assert.equal(await session.command("NEW_SEED"), true);
+    assert.deepEqual(calls.slice(1).map(call => call.payload), [
+        {command: "CONFIGURE_INCIDENTS", preset: "STRESS_TEST", seed: "-9223372036854775808"},
+        {command: "NEW_SEED"}
+    ]);
+    assert.deepEqual(snapshots, [ready, configured, generated]);
+    assert.equal(timers.size, 0);
+});
+
+test("announces an incident once across polls and allows notifications again after reset", () => {
+    const active = {id: 1, status: "ACTIVE"};
+    const resolved = {...active, status: "RESOLVED"};
+    const next = {id: 2, status: "REQUIRES_INTERVENTION"};
+    assert.deepEqual(newIncidents([active], []), [active]);
+    assert.deepEqual(newIncidents([{...active}], [active]), []);
+    assert.deepEqual(newIncidents([resolved], [active]), []);
+    assert.deepEqual(newIncidents([resolved, next], [resolved]), [next]);
+    assert.deepEqual(newIncidents([active], []), [active]);
+});
