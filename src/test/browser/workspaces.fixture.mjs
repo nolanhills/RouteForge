@@ -50,12 +50,14 @@ function dispatchFixture() {
     let preview;
     let nextPreview = 0;
     let routeFailure = false;
+    let staleDecision = false;
     let loads = 0;
     let reads = 0;
     let closed = 0;
     const commands = [];
     const interventions = [];
     const operationalEvents = [];
+    const optimizations = [];
     const snapshot = () => {
         const finished = status === "COMPLETED";
         const completedStops = Number(finished && (!breakdown || owner === "sam" && elapsedMillis === 900000));
@@ -73,7 +75,7 @@ function dispatchFixture() {
             : started ? "EN_ROUTE" : "READY";
         return {
             status, speed, elapsedMillis, completedStops, totalStops: 1, preset, seed, incidents,
-            revision, recoveryPossible: Boolean(breakdown),
+            revision, recoveryPossible: Boolean(breakdown), pendingPreviewId: preview?.id ?? null,
             deliveries: [{stop: delivery, driverId: owner, state: completedStops ? "COMPLETED"
                 : !owner ? "UNASSIGNED" : started ? "EN_ROUTE" : "ASSIGNED"}],
             activeIncidents: Number(closureStatus === "ACTIVE"), resolvedIncidents: Number(closureStatus === "RESOLVED"),
@@ -119,8 +121,11 @@ function dispatchFixture() {
                 actualDistanceMeters: owner === "sam" ? 1100 : breakdown ? 180 : 800,
                 removedDrivers: 0, unassignedStops: Number(owner === null),
                 deliveryOutcome: completedStops ? "COMPLETE" : "INCOMPLETE", fleetOutcome: breakdown ? "INCOMPLETE" : "COMPLETE",
-                interventionCount: operationalEvents.length, uniqueReassignedDeliveries: Number(owner === "sam"),
+                interventionCount: operationalEvents.length - optimizations.length, uniqueReassignedDeliveries: Number(owner === "sam"),
                 reassignmentOperations: Number(owner === "sam"),
+                actualDriveMillis: 150000, actualServiceMillis: 180000, optimizationCount: optimizations.length,
+                uniqueRecoveredDeliveries: new Set(optimizations.flatMap(optimization => optimization.recoveredDeliveryIds)).size,
+                optimizations,
                 preset, seed, forcedIncident: null} : null
         };
     };
@@ -148,7 +153,49 @@ function dispatchFixture() {
                 const change = await payload();
                 const action = path.split("/").at(-1);
                 interventions.push(action);
+                if (staleDecision && action === "confirm") {
+                    staleDecision = false;
+                    preview = undefined;
+                    revision++;
+                }
                 if (change.revision !== revision) return json({detail: "This intervention preview is stale."}, 409);
+                if (action === "optimization") {
+                    assert.ok(["PAUSED", "INTERVENTION_REQUIRED"].includes(status));
+                    assert.ok(["RECOVER_OUTSTANDING", "REOPTIMIZE_FLEET"].includes(change.mode));
+                    if (routeFailure) {
+                        routeFailure = false;
+                        return json({detail: "Road routing is temporarily unavailable."}, 502);
+                    }
+                    const roadProposal = [[depot.position, delivery.position], [delivery.position, depot.position]];
+                    const recoveredDeliveryIds = breakdown ? [delivery.id] : [];
+                    const baseline = {
+                        coveredDeliveries: Number(!breakdown), totalDeliveries: 1,
+                        fleetCompletionMillis: breakdown ? elapsedMillis : closureStatus ? 900000 : 300000,
+                        remainingDistanceMeters: breakdown ? 0 : 800, remainingDriveMillis: breakdown ? 0 : 120000,
+                        uncoveredDeliveryIds: recoveredDeliveryIds
+                    };
+                    const proposed = {
+                        coveredDeliveries: 1, totalDeliveries: 1, fleetCompletionMillis: breakdown ? 900000 : 400000,
+                        remainingDistanceMeters: 900, remainingDriveMillis: 120000, uncoveredDeliveryIds: []
+                    };
+                    const improves = breakdown || closureStatus === "ACTIVE" && change.mode === "REOPTIMIZE_FLEET";
+                    const candidate = {
+                        ...change, id: improves ? "preview-" + ++nextPreview : null,
+                        baseline, proposed: improves ? proposed : baseline,
+                        recoveredDeliveryIds, reassignedDeliveryIds: improves ? [delivery.id] : [],
+                        warnings: improves && breakdown ? ["Alex remains unavailable."] : [],
+                        drivers: improves ? [
+                            {driverId: "alex", name: "Alex", currentStopIds: [delivery.id], proposedStopIds: [],
+                                affected: true, currentEstimatedCompletionMillis: breakdown ? null : 900000,
+                                proposedEstimatedCompletionMillis: null, proposedRoute: []},
+                            {driverId: "sam", name: "Sam", currentStopIds: [], proposedStopIds: [delivery.id],
+                                affected: true, currentEstimatedCompletionMillis: 0,
+                                proposedEstimatedCompletionMillis: proposed.fleetCompletionMillis, proposedRoute: roadProposal}
+                        ] : []
+                    };
+                    preview = improves ? candidate : undefined;
+                    return json(candidate);
+                }
                 if (action === "preview") {
                     if (routeFailure) {
                         routeFailure = false;
@@ -169,9 +216,21 @@ function dispatchFixture() {
                 }
                 assert.equal(change.previewId, preview.id);
                 if (action === "confirm") {
-                    owner = preview.receivingDriverId;
-                    operationalEvents.push({elapsedMillis, type: "ROUTE_MODIFIED",
-                        message: owner ? "Sam's route was updated." : "Library moved to the unassigned queue."});
+                    if (preview.mode) {
+                        owner = "sam";
+                        const optimization = {
+                            mode: preview.mode, elapsedMillis, before: preview.baseline, after: preview.proposed,
+                            affectedDriverIds: ["alex", "sam"], recoveredDeliveryIds: preview.recoveredDeliveryIds,
+                            reassignedDeliveryIds: preview.reassignedDeliveryIds, improvements: null
+                        };
+                        optimizations.push(optimization);
+                        operationalEvents.push({elapsedMillis, type: "OPTIMIZATION_APPROVED",
+                            message: "Approved optimization recovered Library.", optimization});
+                    } else {
+                        owner = preview.receivingDriverId;
+                        operationalEvents.push({elapsedMillis, type: "ROUTE_MODIFIED",
+                            message: owner ? "Sam's route was updated." : "Library moved to the unassigned queue."});
+                    }
                     if (owner) status = "PAUSED";
                     revision++;
                 }
@@ -195,6 +254,7 @@ function dispatchFixture() {
                         acknowledgedAtMillis = null;
                         owner = "alex";
                         operationalEvents.splice(0);
+                        optimizations.splice(0);
                         break;
                     case "SET_SPEED": speed = selected; break;
                     case "CONFIGURE_INCIDENTS":
@@ -226,6 +286,8 @@ function dispatchFixture() {
         recover() { elapsedMillis = 630000; closureStatus = "RESOLVED"; },
         breakDown() { elapsedMillis = 650000; breakdown = true; status = "INTERVENTION_REQUIRED"; revision++; },
         failRoute() { routeFailure = true; },
+        invalidateRecommendation() { staleDecision = true; },
+        expireRecommendation() { preview = undefined; },
         finishRecovery() { elapsedMillis = 900000; status = "COMPLETED"; },
         get loads() { return loads; },
         get reads() { return reads; },
@@ -469,3 +531,110 @@ test("Dispatch previews, cancels, and confirms assignments while preserving the 
     assert.deepEqual(fixture.interventions, ["preview", "preview", "cancel", "preview", "confirm", "preview", "confirm"]);
     assert.deepEqual(errors, []);
 });
+
+test("Dispatch checks both modes on demand and can reject a disruption recommendation", {timeout: 20000}, async context => {
+    const fixture = dispatchFixture();
+    const {page, errors} = await openDispatch(context, fixture);
+    await page.getByRole("button", {name: "Start", exact: true}).click();
+    await expectText(page, "#shift-status", "Running");
+    await page.locator("#shift-reoptimize").click();
+    const dialog = page.getByRole("dialog", {name: "Reoptimize routes"});
+    const mode = dialog.getByLabel("Optimization mode");
+    await dialog.waitFor();
+    await expectText(page, "#shift-status", "Paused");
+    assert.equal(await mode.inputValue(), "REOPTIMIZE_FLEET");
+    assert.deepEqual(fixture.interventions, []);
+    await dialog.getByRole("button", {name: "Generate recommendation"}).click();
+    await dialog.getByRole("heading", {name: "No improvement found"}).waitFor();
+    assert.equal(await dialog.getByRole("button", {name: "Approve recommendation"}).count(), 0);
+    await mode.selectOption("RECOVER_OUTSTANDING");
+    await dialog.getByRole("button", {name: "Generate recommendation"}).click();
+    await dialog.getByRole("heading", {name: "No improvement found"}).waitFor();
+    await dialog.getByRole("button", {name: "Cancel", exact: true}).click();
+    await expectText(page, "#shift-status", "Paused");
+    await page.getByRole("button", {name: "Resume", exact: true}).click();
+    fixture.obstruct();
+    const disruption = page.locator("#dispatch-incidents li").filter({hasText: "Road closure"});
+    await disruption.getByRole("button", {name: "Reoptimize routes"}).click();
+    await expectText(page, "#shift-status", "Paused");
+    assert.equal(await mode.inputValue(), "REOPTIMIZE_FLEET");
+    await dialog.getByRole("button", {name: "Generate recommendation"}).click();
+    await dialog.getByRole("heading", {name: "Recommended routes"}).waitFor();
+    assert.match(await dialog.locator("table").first().innerText(), /Fleet completion\s+00:15:00\s+00:06:40/);
+    const readsBefore = fixture.reads;
+    await dialog.getByRole("button", {name: "Reject recommendation"}).click();
+    await dialog.waitFor({state: "hidden"});
+    await page.locator('.map-stop-marker[title="Alex · Stop 1 · Library"]').waitFor();
+    await expectText(page, "#shift-clock", "00:00:30");
+    await expectText(page, "#shift-status", "Paused");
+    assert.equal(fixture.reads, readsBefore);
+    assert.deepEqual(fixture.interventions, ["optimization", "optimization", "optimization", "cancel"]);
+    assert.deepEqual(fixture.commands, ["START", "PAUSE", "RESUME", "PAUSE"]);
+    assert.deepEqual(errors, []);
+});
+
+test("Dispatch previews breakdown recovery on the map, handles stale approval, and reports recovery after resuming",
+    {timeout: 25000}, async context => {
+        const fixture = dispatchFixture();
+        const {page, errors} = await openDispatch(context, fixture);
+        await page.getByRole("button", {name: "Start", exact: true}).click();
+        await expectText(page, "#shift-status", "Running");
+        fixture.breakDown();
+        await expectText(page, "#shift-status", "Intervention required");
+        await page.getByRole("button", {name: "Zoom in"}).click();
+        await page.waitForFunction(() => !document.querySelector(".leaflet-zoom-anim"));
+        const marker = page.locator(".dispatch-shift-marker[title=Alex]");
+        const markerPosition = await marker.evaluate(element => element.style.transform);
+        await page.locator("#shift-recover").click();
+        const dialog = page.getByRole("dialog", {name: "Reoptimize routes"});
+        assert.equal(await dialog.getByLabel("Optimization mode").inputValue(), "RECOVER_OUTSTANDING");
+        const generate = dialog.getByRole("button", {name: "Generate recommendation"});
+        const approve = dialog.getByRole("button", {name: "Approve recommendation"});
+        fixture.failRoute();
+        await generate.click();
+        await expectText(page, "#reoptimization-message", "Road routing is temporarily unavailable.");
+        await generate.click();
+        await dialog.getByText("Recovered deliveries").waitFor();
+        assert.match(await dialog.locator("table").first().innerText(), /Delivery coverage\s+0 \/ 1\s+1 \/ 1/);
+        assert.match(await dialog.locator("table").nth(1).innerText(), /Sam.*Library.*00:15:00/s);
+        await dialog.getByRole("button", {name: "Inspect on map"}).click();
+        await page.locator("#dispatch-map-preview").waitFor();
+        assert.equal(await page.locator(".dispatch-proposed-route").count(), 2);
+        assert.equal(await page.locator('.map-stop-marker[title="Sam · Stop 1 · Library"]').count(), 0);
+        assert.equal(await marker.evaluate(element => element.style.transform), markerPosition);
+        await page.getByRole("button", {name: "Back to recommendation"}).click();
+        assert.equal(await page.locator(".dispatch-proposed-route").count(), 0);
+        await dialog.getByRole("button", {name: "Inspect on map"}).click();
+        fixture.expireRecommendation();
+        await expectText(page, "#reoptimization-message", "This recommendation expired or the shift changed. Generate a new recommendation.");
+        assert.equal(await page.locator(".dispatch-proposed-route").count(), 0);
+        await generate.click();
+        fixture.invalidateRecommendation();
+        await approve.click();
+        await expectText(page, "#reoptimization-message", "This intervention preview is stale.");
+        await page.waitForFunction(() => !document.querySelector("#reoptimization-generate").disabled);
+        await generate.click();
+        await approve.click();
+        await expectText(page, "#shift-status", "Paused");
+        await expectText(page, "#shift-clock", "00:10:50");
+        await page.locator('.map-stop-marker[title="Sam · Stop 1 · Library"]').waitFor();
+        assert.equal(await marker.evaluate(element => element.style.transform), markerPosition);
+        assert.equal(await page.locator(".dispatch-completed-route").count(), 1);
+        assert.equal(await page.locator(".dispatch-proposed-route").count(), 0);
+        await page.getByRole("button", {name: "Resume", exact: true}).click();
+        fixture.finishRecovery();
+        await expectText(page, "#summary-outcome", "Deliveries complete");
+        await expectText(page, "#summary-optimizations", "1");
+        await expectText(page, "#summary-interventions", "0");
+        await expectText(page, "#summary-unique-recovered", "1");
+        await expectText(page, "#summary-planned", "00:05:00");
+        await expectText(page, "#summary-actual-driving", "00:02:30");
+        await page.getByText("Approved optimization projections").click();
+        assert.match(await page.locator("#summary-optimization-list").innerText(),
+            /Coverage 0 \/ 1 → 1 \/ 1 · Affected drivers Alex, Sam · Recovered Library/);
+        await page.locator("#dispatch-events summary").click();
+        assert.match(await page.locator("#dispatch-events details").innerText(), /Recover outstanding work.*Affected drivers Alex, Sam/s);
+        assert.match(await page.locator("#dispatch-events").innerText(), /Approved optimization recovered Library.*Sam completed Library/s);
+        assert.deepEqual(fixture.interventions, ["optimization", "optimization", "optimization", "confirm", "optimization", "confirm"]);
+        assert.deepEqual(errors, []);
+    });

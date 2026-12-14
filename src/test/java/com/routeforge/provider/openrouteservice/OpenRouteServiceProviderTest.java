@@ -342,6 +342,39 @@ class OpenRouteServiceProviderTest {
     }
 
     @Test
+    void batchesOperationalOriginsAndKeepsUnreachableCellsWithoutReverseCosts() {
+        var vehicle = new RoutingLocation(new UUID(0, 3), new GeoPoint(42.37, -71.05));
+        server.expect(requestTo(MATRIX_URL)).andExpect(method(HttpMethod.POST))
+                .andExpect(jsonPath("$.locations[0][0]").value(-71.05))
+                .andExpect(jsonPath("$.locations[1][0]").value(-71.02))
+                .andExpect(jsonPath("$.locations[2][0]").value(-71.08))
+                .andExpect(jsonPath("$.sources[0]").value(0))
+                .andExpect(jsonPath("$.sources[1]").value(1))
+                .andExpect(jsonPath("$.destinations[0]").value(2))
+                .andExpect(jsonPath("$.destinations[1]").value(1))
+                .andRespond(withSuccess("""
+                        {"durations":[[12.5,null],[30,0]],"distances":[[189,null],[1100,0]]}
+                        """, MediaType.APPLICATION_JSON));
+
+        var costs = provider.dispatchCosts(List.of(vehicle, STOP), List.of(DEPOT, STOP));
+
+        assertEquals(new TravelCost(Duration.ofMillis(12_500), 189), costs[0][0]);
+        assertNull(costs[0][1]);
+        assertEquals(new TravelCost(Duration.ofSeconds(30), 1100), costs[1][0]);
+        server.verify();
+    }
+
+    @Test
+    void distinguishesAnIncompleteOperationalCostFromAnUnreachablePair() {
+        server.expect(requestTo(MATRIX_URL)).andRespond(withSuccess("""
+                {"durations":[[null]],"distances":[[883]]}
+                """, MediaType.APPLICATION_JSON));
+
+        assertFailure(Kind.INVALID_RESPONSE, () -> provider.dispatchCosts(List.of(DEPOT), List.of(STOP)));
+        server.verify();
+    }
+
+    @Test
     void rejectsAnIncompleteTravelMatrix() {
         server.expect(requestTo(MATRIX_URL)).andRespond(withSuccess("""
                 {"durations":[[0,42],[12]],"distances":[[0,897],[1001,0]]}

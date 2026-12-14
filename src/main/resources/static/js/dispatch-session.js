@@ -1,5 +1,7 @@
 const POLL_MILLIS = 250;
+const RECOMMENDATION_POLL_MILLIS = 1000;
 const RETRY_MILLIS = 1500;
+const canPreview = snapshot => ["PAUSED", "INTERVENTION_REQUIRED"].includes(snapshot?.status);
 
 export class DispatchSession {
     constructor({
@@ -11,6 +13,7 @@ export class DispatchSession {
         this.snapshot = null;
         this.busy = false;
         this.revision = 0;
+        this.watchingRecommendation = false;
     }
 
     async load(planId) {
@@ -42,8 +45,13 @@ export class DispatchSession {
     }
 
     async previewIntervention(change, onError) {
-        if (!["PAUSED", "INTERVENTION_REQUIRED"].includes(this.snapshot?.status)) return;
+        if (!canPreview(this.snapshot)) return;
         return this.submit("/interventions/preview", {...change, revision: this.snapshot.revision}, preview => preview, onError);
+    }
+
+    async previewOptimization(mode, onError) {
+        if (!canPreview(this.snapshot)) return;
+        return this.submit("/interventions/optimization", {mode, revision: this.snapshot.revision}, preview => preview, onError);
     }
 
     async finishIntervention(action, preview, onError) {
@@ -96,12 +104,23 @@ export class DispatchSession {
         this.onSnapshot(snapshot, previous);
     }
 
-    queuePoll(delay = POLL_MILLIS) {
-        if (this.snapshot?.status === "RUNNING") {
+    watchRecommendation(watching) {
+        if (this.watchingRecommendation === watching) return;
+        this.watchingRecommendation = watching;
+        if (!this.busy) {
+            this.stopPolling();
+            this.queuePoll();
+        }
+    }
+
+    queuePoll(delay) {
+        if (this.timer !== undefined) return;
+        const running = this.snapshot?.status === "RUNNING";
+        if (running || (this.watchingRecommendation && canPreview(this.snapshot))) {
             this.timer = this.schedule(() => {
                 this.timer = undefined;
                 this.poll();
-            }, delay);
+            }, delay ?? (running ? POLL_MILLIS : RECOMMENDATION_POLL_MILLIS));
         }
     }
 
@@ -109,7 +128,7 @@ export class DispatchSession {
         const controller = new AbortController();
         const revision = this.revision;
         this.pollRequest = controller;
-        let nextDelay = POLL_MILLIS;
+        let nextDelay;
         try {
             const snapshot = await this.request(this.path, {signal: controller.signal});
             if (revision === this.revision) this.apply(snapshot);
@@ -148,6 +167,7 @@ export class DispatchSession {
         this.release(this.id);
         this.id = null;
         this.busy = false;
+        this.watchingRecommendation = false;
         if (render) {
             this.onLoad(null);
             this.apply(null);

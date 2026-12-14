@@ -4,8 +4,10 @@ import com.routeforge.domain.plan.PlanAddress;
 import com.routeforge.domain.routing.TravelCost;
 import com.routeforge.domain.routing.TravelMatrix;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Objects;
+import java.util.UUID;
 
 /** Geographic data for planning and dispatch. Driver assignment and stop ordering stay in RouteForge. */
 public interface GeographyProvider {
@@ -25,6 +27,21 @@ public interface GeographyProvider {
     }
 
     TravelMatrix matrix(List<RoutingLocation> locations);
+
+    /** Directed road costs in the requested origin and destination order. Null cells are unreachable. */
+    default TravelCost[][] dispatchCosts(List<RoutingLocation> origins, List<RoutingLocation> destinations) {
+        var locations = new LinkedHashMap<UUID, RoutingLocation>();
+        for (var origin : origins) locations.put(origin.id(), origin);
+        for (var destination : destinations) locations.putIfAbsent(destination.id(), destination);
+        TravelMatrix matrix = matrix(List.copyOf(locations.values()));
+        TravelCost[][] costs = new TravelCost[origins.size()][destinations.size()];
+        for (int origin = 0; origin < origins.size(); origin++) {
+            for (int destination = 0; destination < destinations.size(); destination++) {
+                costs[origin][destination] = matrix.costOrNull(origins.get(origin).id(), destinations.get(destination).id());
+            }
+        }
+        return costs;
+    }
 
     List<GeoPoint> directions(List<GeoPoint> waypoints);
 

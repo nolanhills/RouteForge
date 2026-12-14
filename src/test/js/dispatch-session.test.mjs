@@ -198,3 +198,48 @@ test("uses the preview revision for confirmation and resynchronizes stale workfl
     assert.deepEqual(errors, []);
     assert.equal(timers.size, 0);
 });
+
+test("requests only an explicit optimization on a paused revision and approves via the existing confirmation", async () => {
+    const paused = {...state("PAUSED", 20000), revision: 12};
+    const preview = {id: "optimization", revision: 12, mode: "REOPTIMIZE_FLEET"};
+    const applied = {...paused, revision: 13};
+    const {session, calls, snapshots, timers} = fixture((path, {payload} = {}) => {
+        if (path === "/simulations") return opened("shift");
+        if (path.endsWith("/optimization")) return preview;
+        if (path.endsWith("/confirm")) return applied;
+        return payload.command === "PAUSE" ? paused : state("RUNNING");
+    });
+    await session.load("plan");
+    await session.command("START");
+    const mode = "REOPTIMIZE_FLEET";
+    assert.equal(await session.previewOptimization(mode), undefined);
+    await session.command("PAUSE");
+    assert.equal(calls.some(call => call.path.endsWith("/optimization")), false);
+    assert.deepEqual(await Promise.all([session.previewOptimization(mode), session.previewOptimization(mode)]),
+        [preview, undefined]);
+    assert.equal(snapshots.at(-1), paused);
+    assert.equal(await session.finishIntervention("confirm", preview), true);
+    assert.deepEqual(calls.slice(-2).map(call => [call.path.split("/").at(-1), call.payload]), [
+        ["optimization", {mode, revision: paused.revision}],
+        ["confirm", {previewId: preview.id, revision: preview.revision}]
+    ]);
+    assert.equal(session.snapshot, applied);
+    assert.equal(timers.size, 0);
+});
+
+test("watches a pending recommendation with snapshot reads only", async () => {
+    const paused = {...state("PAUSED", 20_000), revision: 12, pendingPreviewId: "optimization"};
+    const expired = {...paused, pendingPreviewId: null};
+    const {session, calls, timers, tick} = fixture(path => path === "/simulations"
+        ? {...opened("shift"), snapshot: paused} : expired);
+    await session.load("plan");
+    session.watchRecommendation(true);
+    assert.equal(timers.size, 1);
+    tick();
+    await nextTask();
+    assert.equal(session.snapshot, expired);
+    assert.equal(calls.at(-1).path, "/simulations/shift");
+    assert.ok(calls.at(-1).signal);
+    session.watchRecommendation(false);
+    assert.equal(timers.size, 0);
+});

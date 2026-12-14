@@ -23,6 +23,7 @@
     grid-column: 1 / -1; padding: 7px 10px; border-radius: 7px;
     background: var(--amber-soft); color: var(--amber); font-size: 12px;
 }
+.dispatch-shift-notice .text-button { flex: none; }
 #shift-status[data-state="incomplete"], #summary-outcome[data-state="incomplete"] {
     background: var(--danger-soft); color: var(--danger);
 }
@@ -60,6 +61,16 @@
 .dispatch-map .map-frame { min-height: 240px; border-bottom: 0; }
 .dispatch-map .map-heading-text { min-width: 0; }
 .dispatch-map .map-heading-text > div { min-width: 0; overflow-wrap: anywhere; }
+.dispatch-preview-pane { z-index: 450; pointer-events: none; }
+.dispatch-map-preview {
+    position: absolute; z-index: 700; top: 10px; left: 10px; right: 54px;
+    width: max-content; max-width: calc(100% - 64px); padding: 5px 8px;
+    display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap;
+    border: 1px solid var(--line); border-radius: 8px; background: var(--surface); font-size: 11px;
+}
+.dispatch-preview-line {
+    display: inline-block; width: 18px; margin-right: 3px; vertical-align: middle; border-top: 2px dashed var(--accent);
+}
 .dispatch-shift-marker .map-pin { position: relative; width: 32px; height: 32px; border-width: 2.5px; }
 .dispatch-shift-marker .icon { width: 16px; height: 16px; }
 .dispatch-shift-marker :is([data-state="delayed"], [data-state="immobilized"], [data-state="unavailable"], [data-state="removed"])::after {
@@ -128,6 +139,8 @@
     gap: 6px; border-bottom: 1px solid var(--line); padding: 7px 2px; font-size: 11px; overflow-wrap: anywhere;
 }
 .dispatch-events time { font-variant-numeric: tabular-nums; color: var(--muted); }
+.dispatch-events summary { cursor: pointer; }
+.dispatch-events details p { color: var(--muted); margin-top: 3px; }
 .dispatch-events li[data-incident] { color: var(--amber); font-weight: 600; }
 
 .shift-summary { padding: 10px 14px; border-top: 1px solid var(--line); }
@@ -137,13 +150,18 @@
 .shift-totals > div { border-radius: 7px; background: var(--soft); padding: 6px 8px; }
 .shift-totals dt { color: var(--muted); font-size: 11px; line-height: 1.2; }
 .shift-totals dd { margin-top: 3px; font-size: 13px; font-weight: 720; font-variant-numeric: tabular-nums; }
+.summary-optimizations { margin-top: 8px; font-size: 12px; }
+.summary-optimizations summary { cursor: pointer; font-weight: 650; }
+.summary-optimizations ol { padding-left: 20px; margin: 7px 0; }
+.summary-optimizations li + li { margin-top: 6px; }
+.summary-optimizations p { color: var(--muted); overflow-wrap: anywhere; }
 .dispatch-plan-choice { width: 100%; min-height: 43px; justify-content: space-between; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .dispatch-page .toast[data-kind="warning"] { --toast-color: var(--amber); --toast-tint: var(--amber-soft); }
 #dispatch-assignments-dialog { width: min(660px, calc(100% - 28px)); }
 #dispatch-assignments-dialog .dialog-actions { flex-wrap: wrap; }
 #assignment-remove { margin-inline-end: auto; color: var(--danger); font-size: 12px; }
 #assignment-selection, #assignment-preview { font-size: 13px; }
-#assignment-recipient {
+:is(#assignment-recipient, #reoptimization-mode) {
     display: block; width: 100%; min-height: 35px; margin-top: 4px; padding: 4px 8px;
     border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
 }
@@ -164,6 +182,19 @@
 .assignment-preview-table td { white-space: nowrap; }
 .assignment-warning { color: var(--amber); margin: 0; padding: 7px 9px; border-radius: 7px; background: var(--amber-soft); }
 ul.assignment-warning { padding-inline-start: 24px; }
+#dispatch-reoptimization-dialog { width: min(760px, calc(100% - 28px)); }
+#dispatch-reoptimization-dialog .dialog-actions {
+    position: sticky; bottom: 0; flex-wrap: wrap; background: var(--surface);
+}
+#reoptimization-selection, #reoptimization-preview { font-size: 13px; }
+#reoptimization-preview { display: grid; gap: 8px; overflow-wrap: anywhere; }
+#reoptimization-preview p { margin-top: 0; }
+#reoptimization-inspect { margin-inline-end: auto; }
+.reoptimization-table td { white-space: normal; vertical-align: top; }
+.reoptimization-table th { vertical-align: top; }
+.reoptimization-table td:nth-last-child(-n+2) { min-width: 76px; }
+.reoptimization-table th small { display: block; color: var(--accent); font-weight: 600; }
+.reoptimization-recovered { color: var(--success); }
 
 @media (max-width: 1050px) {
     .dispatch-toolbar { gap: 10px 14px; }

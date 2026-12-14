@@ -60,6 +60,9 @@
                 <button type="button" id="shift-reset" class="button button-plain" disabled>
                     <span data-icon="reset" aria-hidden="true"></span> Reset
                 </button>
+                <button type="button" id="shift-reoptimize" class="button button-plain" disabled>
+                    <span data-icon="route" aria-hidden="true"></span> Reoptimize
+                </button>
                 <button type="button" id="shift-end" class="button button-plain" hidden>End shift</button>
             </div>
             <div id="shift-speeds" class="segment-control dispatch-speeds" role="group" aria-label="Simulation speed">
@@ -115,7 +118,10 @@
                 </select>
             </div>
         </div>
-        <p id="shift-intervention-status" class="dispatch-shift-notice" role="status" hidden></p>
+        <div id="shift-intervention-notice" class="dispatch-shift-notice dispatch-section-line" hidden>
+            <p id="shift-intervention-status" role="status"></p>
+            <button type="button" id="shift-recover" class="text-button" data-reoptimization="RECOVER_OUTSTANDING">Recover work</button>
+        </div>
     </section>
 
     <div class="dispatch-grid">
@@ -134,6 +140,10 @@
             </header>
             <div class="map-frame">
                 <div id="route-map" aria-label="Interactive map of simulated routes and drivers"></div>
+                <div class="dispatch-map-preview" id="dispatch-map-preview" hidden>
+                    <p role="status"><span class="dispatch-preview-line" aria-hidden="true"></span> Dashed lines show proposed routes.</p>
+                    <button type="button" id="reoptimization-return" class="button button-plain button-compact">Back to recommendation</button>
+                </div>
                 <div class="map-callout" id="dispatch-map-empty">
                     <span class="map-callout-mark" data-icon="route" aria-hidden="true"></span>
                     <div><strong>Load an optimized plan</strong><p>Its saved assignments will appear on the map.</p></div>
@@ -159,13 +169,21 @@
                     <div><dt>Planned fleet drive</dt><dd id="summary-driving"></dd></div>
                     <div><dt>Planned fleet service</dt><dd id="summary-service"></dd></div>
                     <div><dt>Actual fleet distance</dt><dd id="summary-actual-distance"></dd></div>
+                    <div><dt>Actual fleet drive</dt><dd id="summary-actual-driving"></dd></div>
+                    <div><dt>Actual fleet service</dt><dd id="summary-actual-service"></dd></div>
                     <div><dt>Unassigned deliveries</dt><dd id="summary-unassigned"></dd></div>
                     <div><dt>Incidents</dt><dd id="summary-incidents"></dd></div>
                     <div><dt>Incident delay (driver-min)</dt><dd id="summary-delay"></dd></div>
-                    <div><dt>Dispatcher interventions</dt><dd id="summary-interventions"></dd></div>
+                    <div><dt>Manual interventions</dt><dd id="summary-interventions"></dd></div>
+                    <div><dt>Approved optimizations</dt><dd id="summary-optimizations"></dd></div>
+                    <div><dt>Unique deliveries recovered by optimization</dt><dd id="summary-unique-recovered"></dd></div>
                     <div><dt>Unique reassigned deliveries</dt><dd id="summary-unique-reassigned"></dd></div>
                     <div><dt>Reassignment operations</dt><dd id="summary-reassignments"></dd></div>
                 </dl>
+                <details class="summary-optimizations" id="summary-optimization-details" hidden>
+                    <summary>Approved optimization projections</summary>
+                    <ol id="summary-optimization-list"></ol>
+                </details>
                 <p class="shift-summary-detail" id="summary-incident-breakdown" hidden></p>
                 <p class="shift-summary-detail" id="summary-settings"></p>
             </section>
@@ -186,7 +204,10 @@
                     <span class="count" id="dispatch-unassigned-count"></span>
                 </div>
                 <p class="dispatch-driver-outstanding" id="dispatch-unassigned-list"></p>
-                <button type="button" id="dispatch-assign-queue" class="text-button dispatch-manage">Assign deliveries</button>
+                <div class="dispatch-incident-actions">
+                    <button type="button" id="dispatch-assign-queue" class="text-button dispatch-manage">Assign deliveries</button>
+                    <button type="button" id="dispatch-recover-queue" class="text-button" data-reoptimization="RECOVER_OUTSTANDING">Recover work</button>
+                </div>
             </section>
             <section class="dispatch-side-panel dispatch-incident-center panel" aria-labelledby="dispatch-incidents-title">
                 <div class="dispatch-side-heading">
@@ -246,6 +267,35 @@
         <button type="button" id="assignment-cancel" class="button button-plain">Cancel</button>
         <button type="button" id="assignment-review" class="button button-primary" disabled>Preview change</button>
         <button type="button" id="assignment-confirm" class="button button-primary" hidden>Confirm change</button>
+    </div>
+</dialog>
+<dialog id="dispatch-reoptimization-dialog" aria-labelledby="dispatch-reoptimization-title">
+    <div class="dialog-heading">
+        <div>
+            <h2 id="dispatch-reoptimization-title">Reoptimize routes</h2>
+            <p>Shift clock paused · Route estimates are projections.</p>
+        </div>
+        <button type="button" id="reoptimization-close" class="icon-button" aria-label="Close reoptimization">
+            <span data-icon="close" aria-hidden="true"></span>
+        </button>
+    </div>
+    <div class="dialog-body">
+        <div id="reoptimization-selection">
+            <label for="reoptimization-mode">Optimization mode</label>
+            <select id="reoptimization-mode" aria-describedby="reoptimization-mode-help">
+                <option value="RECOVER_OUTSTANDING">Recover outstanding work</option>
+                <option value="REOPTIMIZE_FLEET">Reoptimize remaining fleet</option>
+            </select>
+            <p id="reoptimization-mode-help" class="dialog-message"></p>
+        </div>
+        <section id="reoptimization-preview" aria-label="Optimization recommendation" hidden></section>
+        <p class="dialog-message" id="reoptimization-message" role="status" hidden></p>
+    </div>
+    <div class="dialog-actions">
+        <button type="button" id="reoptimization-inspect" class="text-button" hidden>Inspect on map</button>
+        <button type="button" id="reoptimization-cancel" class="button button-plain">Cancel</button>
+        <button type="button" id="reoptimization-generate" class="button button-primary">Generate recommendation</button>
+        <button type="button" id="reoptimization-confirm" class="button button-primary" hidden>Approve recommendation</button>
     </div>
 </dialog>
 <noscript><p class="noscript">Enable JavaScript to use RouteForge Dispatch.</p></noscript>

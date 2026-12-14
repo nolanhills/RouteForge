@@ -12,6 +12,15 @@ public final class TravelMatrix {
     private final TravelCost[][] costs;
 
     public TravelMatrix(List<UUID> locationIds, TravelCost[][] costs) {
+        this(locationIds, costs, false);
+    }
+
+    /** Operational routing may have unreachable or unrequested directed pairs. */
+    public static TravelMatrix withUnreachableEdges(List<UUID> locationIds, TravelCost[][] costs) {
+        return new TravelMatrix(locationIds, costs, true);
+    }
+
+    private TravelMatrix(List<UUID> locationIds, TravelCost[][] costs, boolean allowUnreachable) {
         List<UUID> locations = List.copyOf(locationIds);
         Objects.requireNonNull(costs, "Travel costs are required");
         int size = locations.size();
@@ -32,7 +41,7 @@ public final class TravelMatrix {
             }
             TravelCost[] snapshotRow = row.clone();
             for (int destination = 0; destination < size; destination++) {
-                if (snapshotRow[destination] == null) {
+                if (!allowUnreachable && snapshotRow[destination] == null) {
                     throw new IllegalArgumentException("Missing travel cost from " + originId
                             + " to " + locations.get(destination));
                 }
@@ -47,6 +56,14 @@ public final class TravelMatrix {
     }
 
     public TravelCost cost(UUID originId, UUID destinationId) {
+        TravelCost cost = costOrNull(originId, destinationId);
+        if (cost == null) {
+            throw new IllegalArgumentException("No travel cost from " + originId + " to " + destinationId);
+        }
+        return cost;
+    }
+
+    public TravelCost costOrNull(UUID originId, UUID destinationId) {
         return costs[indexOf(originId)][indexOf(destinationId)];
     }
 

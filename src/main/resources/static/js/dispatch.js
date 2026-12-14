@@ -1,6 +1,7 @@
 import {incidentNames, incidentPresets, incidentStatuses, newIncidents} from "./dispatch-incidents.js";
 import {canIntervene, DispatchInterventions} from "./dispatch-interventions.js";
 import {DispatchMap} from "./dispatch-map.js";
+import {DispatchReoptimization} from "./dispatch-reoptimization.js";
 import {DispatchSession} from "./dispatch-session.js";
 import {button, colorOf, fillIcons, icon, node, notify} from "./workspace-ui.js";
 
@@ -39,6 +40,7 @@ const session = new DispatchSession({
     onError: error => notify(error.message, "error")
 });
 const interventions = new DispatchInterventions(session, timecode, miles, notify);
+const reoptimization = new DispatchReoptimization(session, map, timecode, miles, notify);
 
 async function request(path, {method = "GET", payload, signal, keepalive} = {}) {
     let response;
@@ -100,10 +102,14 @@ function renderScenario(loaded, attribution) {
         const manage = button("text-button dispatch-manage", null, () => interventions.open(driverId), "Manage assignments");
         manage.setAttribute("aria-label", "Manage assignments for " + name);
         manage.dataset.dispatchIntervention = "";
+        const recover = button("text-button", null, null, "Recover work");
+        recover.hidden = true;
+        recover.setAttribute("aria-label", "Recover work for " + name);
+        const actions = node("div", "dispatch-incident-actions", manage, recover);
         incident.hidden = outstanding.hidden = true;
-        const element = node("li", "dispatch-driver-card", heading, target, metrics, incident, outstanding, manage);
+        const element = node("li", "dispatch-driver-card", heading, target, metrics, incident, outstanding, actions);
         driverCards.set(driverId, {
-            status, destination, progress, eta, incident, outstanding, element, manage,
+            status, destination, progress, eta, incident, outstanding, element, manage, recover,
             name, stopNames: new Map(legs.map(({destination}) => [destination.id, destination.name])),
             assigned: Boolean(legs.length)
         });
@@ -129,9 +135,8 @@ function renderControls() {
     const shiftEnd = $("shift-end");
     shiftEnd.hidden = !["PAUSED", "INTERVENTION_REQUIRED"].includes(snapshot?.status);
     shiftEnd.disabled = session.busy;
-    const interventionNotice = $("shift-intervention-status");
-    interventionNotice.hidden = snapshot?.status !== "INTERVENTION_REQUIRED";
-    setText(interventionNotice, snapshot?.recoveryPossible
+    $("shift-intervention-notice").hidden = snapshot?.status !== "INTERVENTION_REQUIRED";
+    setText($("shift-intervention-status"), snapshot?.recoveryPossible
         ? "Operations are at a standstill. Assign outstanding deliveries to available drivers, then resume."
         : "No eligible drivers remain. Recovery is impossible with this fleet. End the shift to record the outcome.");
     $("shift-reset").disabled = session.busy || !snapshot || (snapshot.status === "READY" && snapshot.speed === 1);
@@ -151,6 +156,7 @@ function renderControls() {
         control.disabled = session.busy;
     }
     interventions.renderControls();
+    reoptimization.renderControls();
 }
 
 function renderSettings(snapshot) {
@@ -236,6 +242,12 @@ function updateDrivers(snapshot) {
             delete card.manage.dataset.dispatchIntervention;
             card.manage.hidden = true;
         }
+        if (driver.state === "UNAVAILABLE" && remaining) {
+            card.recover.dataset.reoptimization = "RECOVER_OUTSTANDING";
+        } else {
+            delete card.recover.dataset.reoptimization;
+            card.recover.hidden = true;
+        }
         card.outstanding.hidden = !remaining;
         if (!card.outstanding.hidden) {
             const names = driver.remainingStopIds.map(id => stopNames.get(id) || card.stopNames.get(id));
@@ -271,7 +283,7 @@ function updateEvents(events) {
     for (const event of events.slice(panel.childElementCount)) {
         const time = node("time");
         setClock(time, event.elapsedMillis);
-        const row = node("li", null, time, node("span", null, event.message));
+        const row = node("li", null, time, reoptimization.renderEvent(event));
         if (event.id != null) row.dataset.eventId = event.id;
         if (event.type?.startsWith("INCIDENT_")) row.dataset.incident = "";
         panel.append(row);
@@ -332,6 +344,13 @@ function updateIncidents(snapshot, previous) {
             manage.dataset.dispatchIntervention = "";
             actions.append(manage);
         }
+        if (canIntervene(snapshot) && (incident.status === "ACTIVE"
+            || incident.status === "REQUIRES_INTERVENTION" && remainingCount(snapshot, incident.driverId))) {
+            const temporary = incident.status === "ACTIVE";
+            const optimize = button("text-button", null, null, temporary ? "Reoptimize routes" : "Recover work");
+            optimize.dataset.reoptimization = temporary ? "REOPTIMIZE_FLEET" : "RECOVER_OUTSTANDING";
+            actions.append(optimize);
+        }
         return node("li", null, heading, detail, counts, actions);
     });
     list.replaceChildren(...rows);
@@ -377,8 +396,12 @@ function updateSummary(summary, snapshot) {
         : difference === 0 ? "On plan" : timecode(Math.abs(difference)) + (difference > 0 ? " later" : " earlier");
     $("summary-distance").textContent = miles(summary.totalDistanceMeters);
     $("summary-actual-distance").textContent = summary.actualDistanceMeters == null ? "—" : miles(summary.actualDistanceMeters);
+    $("summary-actual-driving").textContent = summary.actualDriveMillis == null ? "—" : timecode(summary.actualDriveMillis);
+    $("summary-actual-service").textContent = summary.actualServiceMillis == null ? "—" : timecode(summary.actualServiceMillis);
     $("summary-unassigned").textContent = summary.unassignedStops ?? 0;
     $("summary-interventions").textContent = summary.interventionCount ?? 0;
+    $("summary-optimizations").textContent = summary.optimizationCount ?? 0;
+    $("summary-unique-recovered").textContent = summary.uniqueRecoveredDeliveries ?? 0;
     $("summary-unique-reassigned").textContent = summary.uniqueReassignedDeliveries ?? 0;
     $("summary-reassignments").textContent = summary.reassignmentOperations ?? 0;
     $("summary-driving").textContent = timecode(summary.totalDriveMillis);
@@ -408,9 +431,11 @@ function renderSnapshot(snapshot, previous) {
     setText($("fleet-progress-label"), snapshot ? snapshot.completedStops + " / " + snapshot.totalStops : "—");
     if (snapshot) updateDrivers(snapshot);
     interventions.update(snapshot, previous);
+    reoptimization.update(snapshot);
     updateEvents(snapshot?.events || []);
     updateIncidents(snapshot, previous);
     updateSummary(snapshot?.summary, snapshot);
+    reoptimization.renderSummary(snapshot?.summary);
     updateNotifications(snapshot, previous);
     renderSettings(snapshot);
     renderControls();

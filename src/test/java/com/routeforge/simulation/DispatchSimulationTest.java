@@ -305,7 +305,8 @@ class DispatchSimulationTest {
     private static Summary cleanSummary(long elapsed, int stops, long drive, long distance, int returns, int drivers) {
         return new Summary(elapsed, stops, stops, drive, stops * 180_000L, distance, returns, drivers,
                 elapsed, 0, 0, 0, Map.of(), 0, 0L, Preset.INCIDENT_FREE, "0", Outcome.COMPLETE, null,
-                distance, 0, 0, 0, 0, 0, Outcome.COMPLETE, Outcome.COMPLETE, Preset.INCIDENT_FREE.config(), null);
+                distance, 0, 0, 0, 0, 0, Outcome.COMPLETE, Outcome.COMPLETE, Preset.INCIDENT_FREE.config(), null,
+                drive, stops * 180_000L, 0, 0, List.of());
     }
 
     static void assertSameStateAtNewRevision(Snapshot previous, Snapshot current) {
@@ -314,7 +315,8 @@ class DispatchSimulationTest {
                 previous.completedStops(), previous.totalStops(), previous.events(), previous.summary(),
                 previous.preset(), previous.seed(), previous.incidents(), previous.activeIncidents(),
                 previous.resolvedIncidents(), previous.developmentIncidentsEnabled(), previous.forcedIncident(),
-                previous.forcedIncidentDriverId(), current.revision(), previous.deliveries(), previous.recoveryPossible()),
+                previous.forcedIncidentDriverId(), current.revision(), previous.deliveries(), previous.recoveryPossible(),
+                previous.pendingPreviewId()),
                 current);
     }
 

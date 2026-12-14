@@ -1,13 +1,23 @@
 package com.routeforge.simulation;
 
 import com.routeforge.domain.routing.DeliveryService;
+import com.routeforge.domain.routing.TravelCost;
+import com.routeforge.optimization.DynamicOptimizer;
+import com.routeforge.optimization.DynamicOptimizer.Mode;
 import com.routeforge.provider.GeoPoint;
+import com.routeforge.simulation.DispatchOptimization.DriverComparison;
+import com.routeforge.simulation.DispatchOptimization.DriverGeometry;
+import com.routeforge.simulation.DispatchOptimization.GeometryRequest;
+import com.routeforge.simulation.DispatchOptimization.Metrics;
+import com.routeforge.simulation.DispatchOptimization.Work;
 import com.routeforge.simulation.IncidentConfig.Preset;
 import com.routeforge.simulation.IncidentEngine.DriverSchedule;
 import com.routeforge.simulation.IncidentEngine.ScheduledIncident;
 import com.routeforge.simulation.IncidentEngine.Type;
 
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumMap;
@@ -39,6 +49,8 @@ public final class DispatchSimulation {
     private final Map<UUID, DeliveryRun> deliveries = new LinkedHashMap<>();
     private final Map<EventType, Integer> eventCounts = new EnumMap<>(EventType.class);
     private final Set<UUID> reassigned = new HashSet<>();
+    private final Set<UUID> recoveredByOptimization = new HashSet<>();
+    private final List<DispatchOptimization.Approval> optimizations = new ArrayList<>();
 
     private Preset preset;
     private IncidentConfig incidentConfig;
@@ -53,6 +65,7 @@ public final class DispatchSimulation {
     private int interventionCount;
     private int reassignmentOperations;
     private PreparedPreview preparedPreview;
+    private UUID optimizationRequestId;
 
     public DispatchSimulation(Scenario scenario) {
         this(scenario, false);
@@ -211,6 +224,8 @@ public final class DispatchSimulation {
             for (Stop stop : driver.outstanding) deliveries.put(stop.id(), new DeliveryRun(stop, driver));
         }
         reassigned.clear();
+        recoveredByOptimization.clear();
+        optimizations.clear();
         interventionCount = 0;
         reassignmentOperations = 0;
         changeRevision();
@@ -251,7 +266,8 @@ public final class DispatchSimulation {
         return new Snapshot(status, elapsedMillis, speed, fleet, completedStops, totals.deliveries(),
                 List.copyOf(events), status == Status.COMPLETED ? summarize() : null, preset, Long.toString(seed),
                 observed, active, resolved, developmentIncidentsEnabled, forcedIncident, forcedIncidentDriverId,
-                revision, deliveries.values().stream().map(DeliveryRun::snapshot).toList(), recoveryPossible());
+                revision, deliveries.values().stream().map(DeliveryRun::snapshot).toList(), recoveryPossible(),
+                preparedPreview == null || preparedPreview.optimization() == null ? null : preparedPreview.id());
     }
 
     public Preview preview(PreviewRequest request) {
@@ -305,13 +321,29 @@ public final class DispatchSimulation {
         List<DriverImpact> impacts = changes.stream().map(this::impact).toList();
         Preview preview = new Preview(UUID.randomUUID(), revision, action, request.sourceDriverId(),
                 request.receivingDriverId(), selected, impacts, fleetFinish, List.copyOf(warnings));
-        preparedPreview = new PreparedPreview(preview, List.copyOf(changes));
+        expirePreview();
+        preparedPreview = new PreparedPreview(preview.id(), preview, null, List.copyOf(changes));
         return preview;
     }
 
     public void confirm(UUID previewId, long expectedRevision) {
         PreparedPreview prepared = requirePreview(previewId, expectedRevision);
-        Preview preview = prepared.preview();
+        if (prepared.optimization() != null) {
+            applyOptimization(prepared);
+        } else {
+            applyIntervention(prepared);
+        }
+        changeRevision();
+        if (status == Status.INTERVENTION_REQUIRED && !boundaries.isEmpty()) {
+            status = Status.PAUSED;
+            record(EventType.SHIFT_RECOVERED, null, null, "Work was assigned to an available driver. Resume to continue the shift.");
+        } else if (status == Status.PAUSED && boundaries.isEmpty() && completedStops < totals.deliveries()) {
+            requireRecovery();
+        }
+    }
+
+    private void applyIntervention(PreparedPreview prepared) {
+        Preview preview = prepared.intervention();
         DriverRun receiver = preview.receivingDriverId() == null ? null : findDriver(preview.receivingDriverId());
         DriverRun source = preview.sourceDriverId() == null ? null : findDriver(preview.sourceDriverId());
         for (Stop stop : preview.deliveries()) {
@@ -330,18 +362,244 @@ public final class DispatchSimulation {
         for (DriverChange change : prepared.changes()) install(change);
         if (receiver != null) reassignmentOperations++;
         interventionCount++;
-        changeRevision();
-        if (status == Status.INTERVENTION_REQUIRED && !boundaries.isEmpty()) {
-            status = Status.PAUSED;
-            record(EventType.SHIFT_RECOVERED, null, null, "Work was assigned to an available driver. Resume to continue the shift.");
-        } else if (status == Status.PAUSED && boundaries.isEmpty() && completedStops < totals.deliveries()) {
-            requireRecovery();
+    }
+
+    public Work beginOptimization(Mode mode, long expectedRevision) {
+        Objects.requireNonNull(mode, "Choose an optimization mode.");
+        requireIntervention(expectedRevision);
+        expirePreview();
+        UUID depotId = scenario.depot().id();
+        Map<UUID, GeoPoint> destinations = new LinkedHashMap<>();
+        destinations.put(depotId, scenario.depot().position());
+        List<UUID> outstanding = new ArrayList<>();
+        boolean stranded = false;
+        for (DeliveryRun delivery : deliveries.values()) {
+            if (delivery.state == DeliveryState.COMPLETED) continue;
+            outstanding.add(delivery.stop.id());
+            destinations.put(delivery.stop.id(), delivery.stop.position());
+            stranded |= delivery.owner == null || !delivery.owner.eligible();
         }
+        Map<UUID, GeoPoint> origins = new LinkedHashMap<>(destinations);
+        Map<DynamicOptimizer.Edge, TravelCost> known = new HashMap<>();
+        List<DynamicOptimizer.Driver> fleet = new ArrayList<>();
+        int commitments = 0;
+        for (DriverRun driver : drivers) {
+            UUID start = null;
+            UUID commitment = null;
+            long remainingService = 0;
+            long delay = 0;
+            if (driver.eligible()) {
+                start = depotId;
+                if (driver.state == DriverState.SERVICING) {
+                    commitment = driver.leg().destination().id();
+                    start = driver.position(elapsedMillis).equals(destinations.get(commitment))
+                            ? commitment : positionNode(origins, driver);
+                    remainingService = driver.boundaryMillis - elapsedMillis;
+                    commitments++;
+                } else if (driver.traveling()) {
+                    start = positionNode(origins, driver);
+                    var remaining = new TravelCost(Duration.ofMillis(driver.leg().driveMillis() - nominalProgress(driver)),
+                            Math.round(driver.leg().distanceMeters() * (1 - driver.travelFraction(elapsedMillis))));
+                    known.put(new DynamicOptimizer.Edge(start, driver.leg().destination().id()), remaining);
+                    delay = remainingTraffic(driver);
+                    if (driver.hold != null) delay += driver.hold.recoveryAtMillis - elapsedMillis;
+                } else if (!driver.position(elapsedMillis).equals(scenario.depot().position())) {
+                    start = positionNode(origins, driver);
+                    known.put(new DynamicOptimizer.Edge(start, depotId), new TravelCost(Duration.ZERO, 0));
+                }
+                for (int index = driver.legIndex + 1; index < driver.route.size(); index++) {
+                    UUID originId = driver.route.get(index - 1).leg().destination().id();
+                    Leg leg = driver.route.get(index).leg();
+                    known.putIfAbsent(new DynamicOptimizer.Edge(originId, leg.destination().id()), costOf(leg));
+                    if (commitment != null && index == driver.legIndex + 1) {
+                        known.put(new DynamicOptimizer.Edge(start, leg.destination().id()), costOf(leg));
+                    }
+                }
+            }
+            fleet.add(new DynamicOptimizer.Driver(driver.id(), start, driver.eligible(), delay, commitment,
+                    remainingService, driver.outstanding.stream().map(Stop::id).toList()));
+        }
+        UUID id = UUID.randomUUID();
+        optimizationRequestId = id;
+        boolean noCandidateWork = !recoveryPossible() || outstanding.size() == commitments
+                || (mode == Mode.RECOVER_OUTSTANDING && !stranded);
+        return new Work(id, mode, depotId, elapsedMillis, revision, completedStops, origins, destinations,
+                outstanding, fleet, known, noCandidateWork);
+    }
+
+    private UUID positionNode(Map<UUID, GeoPoint> origins, DriverRun driver) {
+        UUID id = driver.id();
+        while (origins.containsKey(id) || deliveries.containsKey(id)) {
+            id = UUID.nameUUIDFromBytes(("driver-position/" + id).getBytes(StandardCharsets.UTF_8));
+        }
+        origins.put(id, driver.position(elapsedMillis));
+        return id;
+    }
+
+    private static TravelCost costOf(Leg leg) {
+        return new TravelCost(Duration.ofMillis(leg.driveMillis()), leg.distanceMeters());
+    }
+
+    private void requireOptimization(Work work) {
+        requireIntervention(work.revision());
+        if (!work.id().equals(optimizationRequestId)) {
+            throw new IllegalStateException("The optimization request expired or was superseded. Request a new preview.");
+        }
+    }
+
+    public List<GeometryRequest> optimizationGeometry(Work work, DynamicOptimizer.Result result,
+                                                      Map<DynamicOptimizer.Edge, TravelCost> costs) {
+        requireOptimization(work);
+        if (!result.improved()) return List.of();
+        Map<Edge, Leg> reusable = new HashMap<>();
+        for (DriverRun driver : drivers) {
+            for (int index = driver.legIndex; index < driver.route.size(); index++) {
+                TravelLeg segment = driver.route.get(index);
+                reusable.putIfAbsent(segment.edge(), segment.leg());
+            }
+        }
+        List<GeometryRequest> requests = new ArrayList<>();
+        Map<UUID, DynamicOptimizer.Driver> inputs = new HashMap<>();
+        work.drivers().forEach(driver -> inputs.put(driver.driverId(), driver));
+        for (var route : result.proposed().drivers()) {
+            DriverRun driver = findDriver(route.driverId());
+            if (!driver.eligible() || inputs.get(driver.id()).assignedStopIds().equals(route.stopIds())) continue;
+            List<Stop> destinations = new ArrayList<>(route.stopIds().stream().map(id -> deliveries.get(id).stop).toList());
+            destinations.add(scenario.depot());
+            UUID originId = inputs.get(driver.id()).startLocationId();
+            GeoPoint origin = driver.position(elapsedMillis);
+            boolean continuesGeometry = false;
+            for (int index = 0; index < destinations.size(); index++) {
+                Stop destination = destinations.get(index);
+                boolean keepCurrent = index == 0 && !driver.route.isEmpty() && destination.equals(driver.leg().destination());
+                if (!keepCurrent) {
+                    var cost = costs.get(new DynamicOptimizer.Edge(originId, destination.id()));
+                    if (cost == null && originId.equals(destination.id())) cost = new TravelCost(Duration.ZERO, 0);
+                    if (cost == null) throw new IllegalStateException("The recommended route is missing a road cost.");
+                    Edge edge = new Edge(origin, destination.id());
+                    Leg existing = reusable.get(edge);
+                    if (existing != null && !cost.equals(costOf(existing))) existing = null;
+                    requests.add(new GeometryRequest(driver.id(), origin, continuesGeometry, destination, cost, existing));
+                    continuesGeometry = true;
+                    origin = destination.position();
+                } else {
+                    origin = driver.segment().end();
+                }
+                if (!(keepCurrent && driver.state == DriverState.SERVICING)) originId = destination.id();
+            }
+        }
+        return List.copyOf(requests);
+    }
+
+    public DispatchOptimization.Preview publishOptimization(Work work, DynamicOptimizer.Result result, List<DriverGeometry> geometry) {
+        requireOptimization(work);
+        Map<UUID, Map<Edge, Leg>> resolved = new HashMap<>();
+        for (DriverGeometry path : geometry) {
+            Leg leg = path.leg();
+            resolved.computeIfAbsent(path.driverId(), ignored -> new HashMap<>())
+                    .put(new Edge(leg.coordinates().getFirst(), leg.destination().id()), leg);
+        }
+        Map<UUID, DynamicOptimizer.DriverProjection> before = new HashMap<>();
+        result.baseline().drivers().forEach(route -> before.put(route.driverId(), route));
+        List<DriverComparison> comparisons = new ArrayList<>();
+        List<DriverChange> changes = new ArrayList<>();
+        List<UUID> transfers = new ArrayList<>();
+        try {
+            for (var proposed : result.proposed().drivers()) {
+                DriverRun driver = findDriver(proposed.driverId());
+                var current = before.get(driver.id());
+                boolean affected = !current.stopIds().equals(proposed.stopIds());
+                DriverChange change = null;
+                if (affected) {
+                    var stops = proposed.stopIds().stream().map(id -> deliveries.get(id).stop).toList();
+                    Map<Edge, Leg> selectedLegs = resolved.getOrDefault(driver.id(), Map.of());
+                    RouteResolver selected = (origin, stop) -> selectedLegs.get(new Edge(origin, stop.id()));
+                    change = planRoute(driver, stops, false, selected);
+                    if (!Objects.equals(proposed.completionMillis(), change.estimate().completionMillis())
+                            || proposed.remainingDriveMillis() != change.estimate().driveMillis()
+                            || proposed.remainingDistanceMeters() != change.estimate().distanceMeters()) {
+                        throw new IllegalStateException("The recommended routes no longer match the validated road costs.");
+                    }
+                    changes.add(change);
+                    for (Stop stop : stops) {
+                        if (deliveries.get(stop.id()).owner != driver) transfers.add(stop.id());
+                    }
+                }
+                Long currentEta = driver.state == DriverState.FINISHED ? driver.finishedAtMillis : current.completionMillis();
+                comparisons.add(new DriverComparison(driver.id(), driver.assignment.name(), current.stopIds(),
+                        proposed.stopIds(), currentEta, affected ? proposed.completionMillis() : currentEta, affected,
+                        change == null ? List.of() : previewGeometry(change)));
+            }
+        } catch (ArithmeticException error) {
+            throw new IllegalArgumentException("The revised routes exceed the simulation's supported estimates.", error);
+        }
+        List<UUID> recovered = result.baseline().uncoveredDeliveryIds().stream()
+                .filter(id -> !result.proposed().uncoveredDeliveryIds().contains(id)).toList();
+        List<String> warnings = new ArrayList<>();
+        warnings.add("Projections include known delays. Future disruptions can change the outcome.");
+        if (!result.proposed().uncoveredDeliveryIds().isEmpty()) {
+            warnings.add("Some outstanding deliveries have no serviceable route in this recommendation.");
+        }
+        if (!recoveryPossible()) warnings.add("No eligible drivers remain in service.");
+        if (result.limitReached()) warnings.add("The search reached its iteration limit.");
+        if (!result.improved()) warnings.add("No improvement was found for this mode.");
+        UUID previewId = result.improved() ? work.id() : null;
+        var preview = new DispatchOptimization.Preview(previewId, revision, work.mode(), Metrics.from(result.baseline()),
+                Metrics.from(result.proposed()), List.copyOf(comparisons), recovered, List.copyOf(transfers), List.copyOf(warnings));
+        optimizationRequestId = null;
+        if (previewId != null) preparedPreview = new PreparedPreview(previewId, null, preview, List.copyOf(changes));
+        return preview;
+    }
+
+    private List<List<GeoPoint>> previewGeometry(DriverChange change) {
+        List<List<GeoPoint>> geometry = new ArrayList<>();
+        for (int index = 0; index < change.route().size(); index++) {
+            TravelLeg leg = change.route().get(index);
+            if (index == 0 && change.keepCurrent()) {
+                if (change.driver().traveling()) {
+                    List<GeoPoint> remaining = leg.path().remaining(change.driver().travelFraction(elapsedMillis));
+                    if (!remaining.isEmpty()) geometry.add(remaining);
+                }
+            } else {
+                geometry.add(leg.leg().coordinates());
+            }
+        }
+        return List.copyOf(geometry);
+    }
+
+    private void applyOptimization(PreparedPreview prepared) {
+        for (DriverChange change : prepared.changes()) {
+            DriverRun driver = change.driver();
+            for (Stop stop : change.stops()) {
+                DeliveryRun delivery = deliveries.get(stop.id());
+                if (delivery.owner != driver) {
+                    DriverRun previous = delivery.owner;
+                    delivery.owner = driver;
+                    delivery.state = DeliveryState.ASSIGNED;
+                    reassigned.add(stop.id());
+                    String source = previous == null ? "the unassigned queue" : previous.assignment.name();
+                    record(EventType.DELIVERY_REASSIGNED, driver, stop,
+                            stop.name() + " transferred from " + source + " to " + driver.assignment.name() + ".");
+                }
+            }
+        }
+        for (DriverChange change : prepared.changes()) {
+            DriverRun driver = change.driver();
+            if (driver.traveling() && !change.keepCurrent() && !driver.returningToDepot()) {
+                DeliveryRun formerDestination = deliveries.get(driver.leg().destination().id());
+                if (formerDestination.owner == driver) formerDestination.state = DeliveryState.ASSIGNED;
+            }
+        }
+        prepared.changes().forEach(this::install);
+        var approval = DispatchOptimization.Approval.from(prepared.optimization(), elapsedMillis);
+        optimizations.add(approval);
+        recoveredByOptimization.addAll(approval.recoveredDeliveryIds());
+        record(EventType.OPTIMIZATION_APPROVED, null, null, "Dispatcher approved route optimization.", approval);
     }
 
     public void cancel(UUID previewId, long expectedRevision) {
         requirePreview(previewId, expectedRevision);
-        preparedPreview = null;
+        expirePreview();
     }
 
     public void acknowledge(int incidentId, long expectedRevision) {
@@ -382,7 +640,7 @@ public final class DispatchSimulation {
 
     private PreparedPreview requirePreview(UUID id, long expectedRevision) {
         requireIntervention(expectedRevision);
-        if (preparedPreview == null || !preparedPreview.preview().id().equals(id)) {
+        if (id == null || !id.equals(pendingPreviewId())) {
             throw new IllegalStateException("The preview is no longer valid. Request a new preview.");
         }
         return preparedPreview;
@@ -390,7 +648,16 @@ public final class DispatchSimulation {
 
     private void changeRevision() {
         revision++;
+        expirePreview();
+    }
+
+    public void expirePreview() {
         preparedPreview = null;
+        optimizationRequestId = null;
+    }
+
+    private UUID pendingPreviewId() {
+        return preparedPreview == null ? null : preparedPreview.id();
     }
 
     private DriverRun findDriver(UUID id) {
@@ -466,6 +733,10 @@ public final class DispatchSimulation {
     }
 
     private DriverChange planRoute(DriverRun driver, List<Stop> stops, boolean remove) {
+        return planRoute(driver, stops, remove, routing);
+    }
+
+    private DriverChange planRoute(DriverRun driver, List<Stop> stops, boolean remove, RouteResolver resolver) {
         if (remove || !driver.eligible()) {
             return new DriverChange(driver, stops, List.of(), List.of(), false, remove, Estimate.UNAVAILABLE);
         }
@@ -491,7 +762,7 @@ public final class DispatchSimulation {
                 if (existingLeg != null) {
                     segment = existingLeg;
                 } else {
-                    Leg leg = resolveLeg(origin, destination);
+                    Leg leg = resolveLeg(origin, destination, resolver);
                     List<ScheduledIncident> schedule = continuingDisruption
                             ? List.of() : engine.replacementLeg(driver.id(), origin, destination.id(), leg.driveMillis());
                     segment = new TravelLeg(leg, origin).withIncidents(schedule);
@@ -514,9 +785,9 @@ public final class DispatchSimulation {
         return new DriverChange(driver, stops, List.copyOf(proposed), deferred, keepCurrent, false, estimate);
     }
 
-    private Leg resolveLeg(GeoPoint origin, Stop destination) {
-        if (routing == null) throw new IllegalStateException("Road routing is unavailable for this shift.");
-        Leg leg = routing.route(origin, destination);
+    private Leg resolveLeg(GeoPoint origin, Stop destination, RouteResolver resolver) {
+        if (resolver == null) throw new IllegalStateException("Road routing is unavailable for this shift.");
+        Leg leg = resolver.route(origin, destination);
         if (leg == null || !destination.equals(leg.destination()) || !origin.equals(leg.coordinates().getFirst())) {
             throw new IllegalStateException("Road routing did not return a usable leg for " + destination.name() + ".");
         }
@@ -756,9 +1027,17 @@ public final class DispatchSimulation {
         int unavailable = 0;
         int removed = 0;
         double distance = 0;
+        long actualDrive = 0;
+        long actualService = completedStops * SERVICE_MILLIS;
         for (DriverRun driver : drivers) {
             distance += driver.distanceMeters;
-            if (driver.traveling()) distance += driver.leg().distanceMeters() * driver.travelFraction(elapsedMillis);
+            actualDrive += driver.traveledMillis;
+            if (driver.traveling()) {
+                distance += driver.leg().distanceMeters() * driver.travelFraction(elapsedMillis);
+                actualDrive += driver.movingElapsed(elapsedMillis);
+            } else if (driver.state == DriverState.SERVICING) {
+                actualService += SERVICE_MILLIS - (driver.boundaryMillis - elapsedMillis);
+            }
             if (driver.state == DriverState.UNAVAILABLE) {
                 unavailable++;
             } else if (driver.state == DriverState.REMOVED) {
@@ -790,7 +1069,8 @@ public final class DispatchSimulation {
                 preset, Long.toString(seed), complete ? Outcome.COMPLETE : Outcome.INCOMPLETE, forcedIncident,
                 Math.round(distance), unassignedCount(), removed, interventionCount, reassigned.size(),
                 reassignmentOperations, deliveriesComplete ? Outcome.COMPLETE : Outcome.INCOMPLETE,
-                fleetRecovered ? Outcome.COMPLETE : Outcome.INCOMPLETE, incidentConfig, forcedIncidentDriverId);
+                fleetRecovered ? Outcome.COMPLETE : Outcome.INCOMPLETE, incidentConfig, forcedIncidentDriverId,
+                actualDrive, actualService, optimizations.size(), recoveredByOptimization.size(), List.copyOf(optimizations));
     }
 
     private void advanceTo(long targetMillis) {
@@ -981,9 +1261,14 @@ public final class DispatchSimulation {
     }
 
     private void record(EventType type, DriverRun driver, Stop destination, String message) {
+        record(type, driver, destination, message, null);
+    }
+
+    private void record(EventType type, DriverRun driver, Stop destination, String message,
+                        DispatchOptimization.Approval optimization) {
         String id = type.name() + "-" + eventCounts.merge(type, 1, Integer::sum);
         events.add(new Event(elapsedMillis, type, driver == null ? null : driver.id(),
-                destination == null ? null : destination.id(), message, id));
+                destination == null ? null : destination.id(), message, id, optimization));
     }
 
     private void requireStatus(Status expected, String message) {
@@ -1009,7 +1294,7 @@ public final class DispatchSimulation {
         SHIFT_PAUSED, SHIFT_RESUMED, SPEED_CHANGED, INCIDENT_OCCURRED, INCIDENT_RESOLVED, INCIDENT_INTERRUPTED,
         SHIFT_COMPLETED, SHIFT_INCOMPLETE, SHIFT_INTERVENTION_REQUIRED, SHIFT_RECOVERED, SHIFT_TERMINATED,
         INCIDENT_ACKNOWLEDGED, DELIVERY_REASSIGNED, DELIVERY_UNASSIGNED, DRIVER_REMOVED, DRIVER_REDISPATCHED,
-        ROUTE_MODIFIED
+        ROUTE_MODIFIED, OPTIMIZATION_APPROVED
     }
 
     public record Scenario(UUID planId, String planName, Stop depot, List<Assignment> assignments) {
@@ -1078,7 +1363,7 @@ public final class DispatchSimulation {
                            Preset preset, String seed, List<Incident> incidents, int activeIncidents,
                            int resolvedIncidents, boolean developmentIncidentsEnabled, Type forcedIncident,
                            UUID forcedIncidentDriverId, long revision, List<Delivery> deliveries,
-                           boolean recoveryPossible) {}
+                           boolean recoveryPossible, UUID pendingPreviewId) {}
 
     public record Driver(UUID driverId, String name, DriverState state, GeoPoint position, Stop destination,
                          List<UUID> remainingStopIds, List<UUID> completedStopIds, Long estimatedCompletionMillis,
@@ -1087,7 +1372,8 @@ public final class DispatchSimulation {
 
     public record Delivery(Stop stop, UUID driverId, DeliveryState state) {}
 
-    public record Event(long elapsedMillis, EventType type, UUID driverId, UUID stopId, String message, String id) {}
+    public record Event(long elapsedMillis, EventType type, UUID driverId, UUID stopId, String message, String id,
+                        DispatchOptimization.Approval optimization) {}
 
     public record Incident(int id, Type type, UUID driverId, long occurredAtMillis, IncidentStatus status,
                            Long recoveryAtMillis, Long acknowledgedAtMillis) {}
@@ -1099,7 +1385,9 @@ public final class DispatchSimulation {
                           Preset preset, String seed, Outcome outcome, Type forcedIncident,
                           long actualDistanceMeters, int unassignedStops, int removedDrivers, int interventionCount,
                           int uniqueReassignedDeliveries, int reassignmentOperations, Outcome deliveryOutcome,
-                          Outcome fleetOutcome, IncidentConfig incidentConfig, UUID forcedIncidentDriverId) {}
+                          Outcome fleetOutcome, IncidentConfig incidentConfig, UUID forcedIncidentDriverId,
+                          long actualDriveMillis, long actualServiceMillis, int optimizationCount,
+                          int uniqueRecoveredDeliveries, List<DispatchOptimization.Approval> optimizations) {}
 
     @FunctionalInterface
     public interface RouteResolver {
@@ -1119,7 +1407,8 @@ public final class DispatchSimulation {
                                Long currentEstimatedCompletionMillis, Long revisedEstimatedCompletionMillis,
                                long distanceDeltaMeters, long travelDeltaMillis) {}
 
-    private record PreparedPreview(Preview preview, List<DriverChange> changes) {}
+    private record PreparedPreview(UUID id, Preview intervention, DispatchOptimization.Preview optimization,
+                                   List<DriverChange> changes) {}
 
     private record DriverChange(DriverRun driver, List<Stop> stops, List<TravelLeg> route,
                                 List<ScheduledIncident> deferred, boolean keepCurrent, boolean remove,

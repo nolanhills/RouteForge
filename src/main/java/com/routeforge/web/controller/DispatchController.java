@@ -5,6 +5,8 @@ import com.routeforge.application.dispatch.DispatchSessions;
 import com.routeforge.application.dispatch.DispatchSessions.Command;
 import com.routeforge.application.dispatch.DispatchSessions.CommandOptions;
 import com.routeforge.domain.plan.PlanContent;
+import com.routeforge.optimization.DynamicOptimizer.Mode;
+import com.routeforge.simulation.DispatchOptimization;
 import com.routeforge.simulation.DispatchSimulation.Action;
 import com.routeforge.simulation.DispatchSimulation.Preview;
 import com.routeforge.simulation.DispatchSimulation.PreviewRequest;
@@ -88,6 +90,13 @@ public class DispatchController {
                 .body(sessions.confirm(simulationId, request.previewId(), request.revision()));
     }
 
+    @PostMapping("/simulations/{simulationId}/interventions/optimization")
+    public ResponseEntity<DispatchOptimization.Preview> optimize(@PathVariable UUID simulationId,
+                                                                @Valid @RequestBody OptimizationRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(sessions.optimize(simulationId, request.mode(), request.revision()));
+    }
+
     @PostMapping("/simulations/{simulationId}/interventions/cancel")
     public ResponseEntity<Snapshot> cancel(@PathVariable UUID simulationId,
                                            @Valid @RequestBody PreviewDecision request) {
@@ -123,4 +132,6 @@ public class DispatchController {
                                       @Size(max = PlanContent.MAX_STOPS) List<@NotNull UUID> deliveryIds) {}
 
     public record PreviewDecision(@NotNull UUID previewId, @NotNull @PositiveOrZero Long revision) {}
+
+    public record OptimizationRequest(@NotNull Mode mode, @NotNull @PositiveOrZero Long revision) {}
 }

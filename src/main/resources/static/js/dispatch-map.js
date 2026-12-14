@@ -10,7 +10,11 @@ export class DispatchMap {
             onUnavailable
         });
         this.markers = new Map();
-        if (this.base.ready) this.layers = this.base.leaflet.layerGroup().addTo(this.base.map);
+        if (this.base.ready) {
+            this.layers = this.base.leaflet.layerGroup().addTo(this.base.map);
+            this.previewLayers = this.base.leaflet.layerGroup().addTo(this.base.map);
+            this.base.map.createPane("dispatch-preview").classList.add("dispatch-preview-pane");
+        }
     }
 
     get ready() {
@@ -19,6 +23,7 @@ export class DispatchMap {
 
     load(scenario, attribution) {
         if (!this.ready) return;
+        this.clearPreview();
         this.layers.clearLayers();
         this.markers.clear();
         this.base.attribution(attribution);
@@ -116,6 +121,29 @@ export class DispatchMap {
 
     fit() {
         this.base.fit();
+    }
+
+    showPreview(drivers) {
+        this.clearPreview();
+        if (!this.ready) return;
+        for (const {driverId, affected, proposedRoute} of drivers) {
+            if (!affected) continue;
+            for (const coordinates of proposedRoute) {
+                if (coordinates.length < 2) continue;
+                const positions = coordinates.map(point);
+                const style = {pane: "dispatch-preview", dashArray: "10 9", interactive: false};
+                this.base.leaflet.polyline(positions, {
+                    ...style, color: "#fff", weight: 9
+                }).addTo(this.previewLayers);
+                this.base.leaflet.polyline(positions, {
+                    ...style, color: this.colors.get(driverId), weight: 5, className: "dispatch-proposed-route"
+                }).addTo(this.previewLayers);
+            }
+        }
+    }
+
+    clearPreview() {
+        this.previewLayers?.clearLayers();
     }
 
     locate(driverId) {

@@ -13,6 +13,7 @@ import com.routeforge.provider.GeographyException;
 import com.routeforge.provider.GeographyProvider;
 import com.routeforge.provider.GeographyProvider.PlaceMatch;
 import com.routeforge.provider.GeographyProvider.RoadLeg;
+import com.routeforge.provider.RoutingLocation;
 import com.routeforge.web.controller.DispatchController;
 import com.routeforge.web.error.PlanErrorHandler;
 import org.junit.jupiter.api.BeforeEach;
@@ -30,6 +31,9 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 import static org.hamcrest.Matchers.hasItem;
@@ -37,6 +41,7 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
@@ -366,6 +371,120 @@ class DispatchApiTest {
                 .andExpect(jsonPath("$.summary.fleetOutcome").value("INCOMPLETE"))
                 .andExpect(jsonPath("$.summary.undeliveredStops").value(0));
         verifyNoInteractions(provider);
+        mvc.perform(delete(simulation)).andExpect(status().isNoContent());
+    }
+
+    @Test
+    void approvesOnlyTheCurrentOptimizationAndReportsRecoveryWithoutChangingTheSavedPlan() throws Exception {
+        enableDevelopmentIncidents();
+        SavedPlan plan = optimizedPlan(confirmedPlan());
+        String simulation = open(plan.id()).andExpect(status().isCreated())
+                .andReturn().getResponse().getHeader("Location");
+        UUID source = plan.content().drivers().getFirst().id();
+        UUID receiver = plan.content().drivers().getLast().id();
+        UUID stop = plan.content().stops().getFirst().id();
+        sendCommand(simulation, """
+                {"command":"CONFIGURE_INCIDENTS","preset":"INCIDENT_FREE","seed":"11",
+                 "forcedIncident":"SICK_DRIVER","forcedIncidentDriverId":"%s"}
+                """.formatted(source)).andExpect(status().isOk());
+        long current = revision(command(simulation, "START").andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("INTERVENTION_REQUIRED")));
+        String request = """
+                {"mode":"RECOVER_OUTSTANDING","revision":%d}
+                """.formatted(current);
+
+        when(provider.dispatchCosts(anyList(), anyList())).thenThrow(new GeographyException(
+                GeographyException.Kind.TIMEOUT, "Fixture matrix timed out."));
+        intervention(simulation, "optimization", request).andExpect(status().isGatewayTimeout())
+                .andExpect(jsonPath("$.code").value("provider_timeout"));
+        mvc.perform(get(simulation)).andExpect(jsonPath("$.deliveries[0].driverId").value(source.toString()))
+                .andExpect(jsonPath("$.elapsedMillis").value(0));
+
+        doAnswer(call -> {
+            List<RoutingLocation> origins = call.getArgument(0);
+            List<RoutingLocation> destinations = call.getArgument(1);
+            TravelCost[][] costs = new TravelCost[origins.size()][destinations.size()];
+            for (TravelCost[] row : costs) java.util.Arrays.fill(row, new TravelCost(Duration.ofMinutes(1), 2_000));
+            return costs;
+        }).when(provider).dispatchCosts(anyList(), anyList());
+        String canceled = previewId(intervention(simulation, "optimization", request).andExpect(status().isOk())
+                .andExpect(jsonPath("$.baseline.coveredDeliveries").value(0))
+                .andExpect(jsonPath("$.proposed.coveredDeliveries").value(1))
+                .andExpect(jsonPath("$.recoveredDeliveryIds[0]").value(stop.toString())));
+        mvc.perform(get(simulation)).andExpect(jsonPath("$.pendingPreviewId").value(canceled))
+                .andExpect(jsonPath("$.deliveries[0].driverId").value(source.toString()));
+        intervention(simulation, "cancel", decision(canceled, current)).andExpect(status().isOk());
+        intervention(simulation, "confirm", decision(canceled, current)).andExpect(status().isConflict());
+
+        String expired = previewId(intervention(simulation, "optimization", request).andExpect(status().isOk()));
+        advanceMillis(Duration.ofMinutes(5).toMillis());
+        intervention(simulation, "confirm", decision(expired, current)).andExpect(status().isConflict());
+
+        String superseded = previewId(intervention(simulation, "optimization", request).andExpect(status().isOk()));
+        String approved = previewId(intervention(simulation, "optimization", request).andExpect(status().isOk()));
+        intervention(simulation, "confirm", decision(superseded, current)).andExpect(status().isConflict());
+        clearInvocations(provider);
+        intervention(simulation, "confirm", decision(approved, current)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("PAUSED"))
+                .andExpect(jsonPath("$.elapsedMillis").value(0))
+                .andExpect(jsonPath("$.deliveries[0].driverId").value(receiver.toString()))
+                .andExpect(jsonPath("$.events[?(@.type == 'OPTIMIZATION_APPROVED')].optimization.mode",
+                        hasItem("RECOVER_OUTSTANDING")));
+        intervention(simulation, "confirm", decision(approved, current)).andExpect(status().isConflict());
+        command(simulation, "RESUME").andExpect(status().isOk());
+        advanceMillis(300_000);
+        mvc.perform(get(simulation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.summary.optimizationCount").value(1))
+                .andExpect(jsonPath("$.summary.interventionCount").value(0))
+                .andExpect(jsonPath("$.summary.uniqueRecoveredDeliveries").value(1))
+                .andExpect(jsonPath("$.summary.optimizations[0].improvements").isEmpty())
+                .andExpect(jsonPath("$.summary.deliveryOutcome").value("COMPLETE"))
+                .andExpect(jsonPath("$.summary.fleetOutcome").value("INCOMPLETE"));
+        verifyNoInteractions(provider);
+        assertEquals(plan, plans.get(plan.id()));
+        advanceMillis(Duration.ofMinutes(30).toMillis());
+        intervention(simulation, "optimization", request).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void checksRevisionAfterRoutingWithoutBlockingShiftCommands() throws Exception {
+        enableDevelopmentIncidents();
+        SavedPlan plan = optimizedPlan(confirmedPlan());
+        String simulation = open(plan.id()).andExpect(status().isCreated()).andReturn().getResponse().getHeader("Location");
+        sendCommand(simulation, """
+                {"command":"CONFIGURE_INCIDENTS","preset":"INCIDENT_FREE","seed":"11","forcedIncident":"SICK_DRIVER"}
+                """).andExpect(status().isOk());
+        long current = revision(command(simulation, "START").andExpect(status().isOk()));
+        var matrixStarted = new CountDownLatch(1);
+        var releaseMatrix = new CountDownLatch(1);
+        when(provider.dispatchCosts(anyList(), anyList())).thenAnswer(call -> {
+            matrixStarted.countDown();
+            assertTrue(releaseMatrix.await(10, TimeUnit.SECONDS));
+            List<RoutingLocation> origins = call.getArgument(0);
+            List<RoutingLocation> destinations = call.getArgument(1);
+            TravelCost[][] costs = new TravelCost[origins.size()][destinations.size()];
+            for (TravelCost[] row : costs) java.util.Arrays.fill(row, new TravelCost(Duration.ofMinutes(1), 2_000));
+            return costs;
+        });
+        try (var executor = Executors.newVirtualThreadPerTaskExecutor()) {
+            var optimization = executor.submit(() -> intervention(simulation, "optimization", """
+                    {"mode":"RECOVER_OUTSTANDING","revision":%d}
+                    """.formatted(current)).andReturn().getResponse().getStatus());
+            try {
+                assertTrue(matrixStarted.await(5, TimeUnit.SECONDS));
+                var acknowledgement = executor.submit(() -> sendCommand(simulation, """
+                        {"command":"ACKNOWLEDGE_INCIDENT","revision":%d,"incidentId":1}
+                        """.formatted(current)).andReturn().getResponse().getStatus());
+                assertEquals(200, acknowledgement.get(5, TimeUnit.SECONDS));
+            } finally {
+                releaseMatrix.countDown();
+            }
+            assertEquals(409, optimization.get(5, TimeUnit.SECONDS));
+        }
+        mvc.perform(get(simulation)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.pendingPreviewId").isEmpty())
+                .andExpect(jsonPath("$.drivers[0].state").value("UNAVAILABLE"))
+                .andExpect(jsonPath("$.elapsedMillis").value(0));
         mvc.perform(delete(simulation)).andExpect(status().isNoContent());
     }
 

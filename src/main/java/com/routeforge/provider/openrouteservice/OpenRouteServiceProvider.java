@@ -31,6 +31,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -244,21 +245,49 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
                 "locations", ordered.stream().map(location -> longitudeFirst(location.point())).toList(),
                 "metrics", List.of("duration", "distance"),
                 "units", "m"), MediaType.APPLICATION_JSON);
+        return new TravelMatrix(ids, readCosts(response, size, size, false));
+    }
+
+    @Override
+    public TravelCost[][] dispatchCosts(List<RoutingLocation> origins, List<RoutingLocation> destinations) {
+        int rows = origins.size();
+        int columns = destinations.size();
+        if (rows == 0 || columns == 0 || (long) rows * columns > MAX_MATRIX_CELLS) {
+            throw new IllegalArgumentException("Dispatch routing needs origins and destinations within the provider's matrix limit.");
+        }
+
+        Map<GeoPoint, Integer> indexes = new LinkedHashMap<>();
+        List<Integer> sources = locationIndexes(origins, indexes);
+        List<Integer> targets = locationIndexes(destinations, indexes);
+        JsonNode response = post(MATRIX, Map.of(
+                "locations", indexes.keySet().stream().map(OpenRouteServiceProvider::longitudeFirst).toList(),
+                "sources", sources, "destinations", targets,
+                "metrics", List.of("duration", "distance"), "units", "m"), MediaType.APPLICATION_JSON);
+        return readCosts(response, rows, columns, true);
+    }
+
+    private static List<Integer> locationIndexes(List<RoutingLocation> locations, Map<GeoPoint, Integer> indexes) {
+        return locations.stream().map(location -> indexes.computeIfAbsent(location.point(), key -> indexes.size())).toList();
+    }
+
+    private static TravelCost[][] readCosts(JsonNode response, int rows, int columns, boolean allowUnreachable) {
         JsonNode durations = response.path("durations");
         JsonNode distances = response.path("distances");
-        checkMatrixArray(durations, size);
-        checkMatrixArray(distances, size);
+        checkMatrixArray(durations, rows);
+        checkMatrixArray(distances, rows);
 
-        TravelCost[][] costs = new TravelCost[size][size];
-        for (int origin = 0; origin < size; origin++) {
+        TravelCost[][] costs = new TravelCost[rows][columns];
+        for (int origin = 0; origin < rows; origin++) {
             JsonNode durationRow = durations.path(origin);
             JsonNode distanceRow = distances.path(origin);
-            checkMatrixArray(durationRow, size);
-            checkMatrixArray(distanceRow, size);
-            for (int destination = 0; destination < size; destination++) {
+            checkMatrixArray(durationRow, columns);
+            checkMatrixArray(distanceRow, columns);
+            for (int destination = 0; destination < columns; destination++) {
                 JsonNode duration = durationRow.path(destination);
                 JsonNode distance = distanceRow.path(destination);
                 if (duration.isNull() || distance.isNull()) {
+                    if (allowUnreachable && duration.isNull() && distance.isNull()) continue;
+                    if (allowUnreachable) throw invalidResponse("The provider returned an incomplete road cost.");
                     throw new GeographyException(Kind.UNREACHABLE,
                             "The provider could not find a driving route between two locations. Check the depot and delivery addresses.");
                 }
@@ -266,7 +295,7 @@ public final class OpenRouteServiceProvider implements GeographyProvider {
                         Duration.ofMillis(costValue(duration, 3)), costValue(distance, 0));
             }
         }
-        return new TravelMatrix(ids, costs);
+        return costs;
     }
 
     @Override

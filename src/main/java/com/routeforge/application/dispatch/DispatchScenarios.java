@@ -4,6 +4,7 @@ import com.routeforge.application.planning.PlanFailure;
 import com.routeforge.application.planning.PlanService;
 import com.routeforge.application.planning.ProviderPlanningService;
 import com.routeforge.application.planning.ProviderPlanningService.DispatchRoute;
+import com.routeforge.application.planning.ProviderPlanningService.DynamicRouting;
 import com.routeforge.application.planning.SavedPlan;
 import com.routeforge.domain.plan.PlanAddress;
 import com.routeforge.domain.plan.PlanContent;
@@ -70,7 +71,7 @@ public class DispatchScenarios {
             return new Leg(destination, leg.driveMillis(), leg.distanceMeters(), leg.coordinates());
         };
         return new PreparedScenario(new Scenario(plan.id(), plan.content().name(), depot, assignments),
-                routing.routingAttribution(), routeResolver);
+                routing.routingAttribution(), routeResolver, prepared.dynamicRouting());
     }
 
     private static void validateAssignments(SavedPlan plan) {
@@ -109,5 +110,6 @@ public class DispatchScenarios {
 
     public record PlanOption(UUID id, String name) {}
 
-    public record PreparedScenario(Scenario scenario, String attribution, RouteResolver routeResolver) {}
+    public record PreparedScenario(Scenario scenario, String attribution, RouteResolver routeResolver,
+                                   DynamicRouting dynamicRouting) {}
 }

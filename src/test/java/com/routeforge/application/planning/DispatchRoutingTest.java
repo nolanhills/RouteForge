@@ -17,15 +17,18 @@ import org.junit.jupiter.api.Test;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -112,6 +115,80 @@ class DispatchRoutingTest {
         verify(provider).matrix(LOCATIONS);
         verify(provider).routeLegs(WAYPOINTS);
         verify(provider).directions(WAYPOINTS);
+    }
+
+    @Test
+    void reusesExactPlanAndOperationalCostsAndFetchesGeometryOnlyForSelectedEdges() {
+        var plan = new SavedPlan(PLAN_ID, DEPOT_ID, CONTENT, 0, Instant.EPOCH, Instant.EPOCH, null);
+        when(plans.get(PLAN_ID)).thenReturn(plan);
+        when(plans.calculate(plan, MATRIX)).thenReturn(RESULT);
+        when(plans.savePreparedOptimization(eq(PLAN_ID), eq(0L), eq(RESULT), eq(PROVIDER), any(Instant.class)))
+                .thenAnswer(call -> saved(call.getArgument(4)));
+        when(provider.matrix(LOCATIONS)).thenReturn(MATRIX);
+        when(provider.directions(WAYPOINTS)).thenReturn(List.of(DEPOT, OUTBOUND_CORNER, STOP, RETURN_CORNER, DEPOT));
+        when(provider.routeLegs(WAYPOINTS)).thenReturn(ROAD_LEGS);
+        var service = new ProviderPlanningService(plans, provider, true);
+        var saved = service.optimize(PLAN_ID, 0).plan();
+        when(plans.get(PLAN_ID)).thenReturn(saved);
+        var routing = service.prepareDispatchRoutes(saved).dynamicRouting();
+
+        UUID positionId = new UUID(0, 27);
+        GeoPoint actual = new GeoPoint(40.43, -79.979995);
+        List<RoutingLocation> sources = List.of(new RoutingLocation(positionId, actual));
+        Map<UUID, GeoPoint> destinations = Map.of(DEPOT_ID, DEPOT, STOP_ID, STOP);
+        Map<UUID, GeoPoint> origins = Map.of(DEPOT_ID, DEPOT, STOP_ID, STOP, positionId, actual);
+        var residual = cost(500, 31);
+        var selected = cost(12_345, 42);
+        var known = Map.of(DEPOT_ID, Map.of(STOP_ID, residual));
+        when(provider.dispatchCosts(eq(sources), anyList())).thenAnswer(call -> {
+            List<RoutingLocation> targets = call.getArgument(1);
+            assertEquals(2, targets.size());
+            return new TravelCost[][]{targets.stream().map(target -> target.id().equals(DEPOT_ID) ? selected : null)
+                    .toArray(TravelCost[]::new)};
+        });
+
+        for (int attempt = 0; attempt < 2; attempt++) {
+            var matrix = routing.costs(origins, destinations, known);
+            assertEquals(residual, matrix.cost(DEPOT_ID, STOP_ID));
+            assertEquals(MATRIX.cost(STOP_ID, DEPOT_ID), matrix.cost(STOP_ID, DEPOT_ID));
+            assertEquals(selected, matrix.cost(positionId, DEPOT_ID));
+            assertNull(matrix.costOrNull(positionId, STOP_ID));
+        }
+        verify(provider).dispatchCosts(eq(sources), anyList());
+        verify(provider).routeLegs(anyList());
+
+        var reused = routing.route(DEPOT, STOP_ID, residual);
+        assertEquals(new ProviderPlanningService.DispatchLeg(STOP_ID, 500, 31, ROAD_LEGS.getFirst().coordinates()), reused);
+        verify(provider).routeLegs(anyList());
+
+        var snapped = new GeoPoint(40.43, -79.97999);
+        var waypoints = List.of(actual, DEPOT);
+        when(provider.routeLegs(waypoints)).thenReturn(List.of(new RoadLeg(cost(900, 700), List.of(snapped, DEPOT))));
+        var leg = routing.route(actual, DEPOT_ID, selected);
+        assertEquals(new ProviderPlanningService.DispatchLeg(DEPOT_ID, 12_345, 42, List.of(actual, snapped, DEPOT)), leg);
+        verify(provider).routeLegs(waypoints);
+    }
+
+    @Test
+    void doesNotQueryAlreadyKnownCostsAndRejectsMissingMatrixData() {
+        var saved = saved(Instant.EPOCH);
+        when(plans.get(PLAN_ID)).thenReturn(saved);
+        when(provider.routeLegs(WAYPOINTS)).thenReturn(ROAD_LEGS);
+        var routing = new ProviderPlanningService(plans, provider, false).prepareDispatchRoutes(saved).dynamicRouting();
+        UUID positionId = new UUID(0, 29);
+        GeoPoint actual = new GeoPoint(40.43, -79.979995);
+        Map<UUID, GeoPoint> origins = Map.of(positionId, actual);
+        Map<UUID, GeoPoint> destinations = Map.of(DEPOT_ID, DEPOT);
+        TravelCost expected = cost(500, 31);
+        assertEquals(expected, routing.costs(origins, destinations, Map.of(positionId, Map.of(DEPOT_ID, expected)))
+                .cost(positionId, DEPOT_ID));
+        verify(provider, never()).dispatchCosts(anyList(), anyList());
+
+        when(provider.dispatchCosts(anyList(), anyList())).thenReturn(new TravelCost[1][0], new TravelCost[][]{{expected}});
+        assertEquals(GeographyException.Kind.INVALID_RESPONSE,
+                assertThrows(GeographyException.class, () -> routing.costs(origins, destinations, Map.of())).kind());
+        assertEquals(expected, routing.costs(origins, destinations, Map.of()).cost(positionId, DEPOT_ID));
+        verify(provider, times(2)).dispatchCosts(anyList(), anyList());
     }
 
     @Test
