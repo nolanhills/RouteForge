@@ -34,126 +34,105 @@
 <div id="toast-status" class="sr-only" role="status"></div>
 <div id="toast-alert" class="sr-only" role="alert"></div>
 
-<main class="workspace" id="dispatch">
-    <header class="workspace-header">
-        <h1>Dispatch Simulation</h1>
+<main class="workspace" id="dispatch" data-layout="workspace" aria-label="Dispatch">
+    <header class="workspace-header dispatch-workspace-header">
         <div class="workspace-actions">
+            <button type="button" id="dispatch-reset-layout" class="button button-plain button-compact">
+                <span data-icon="reset" aria-hidden="true"></span> Reset layout
+            </button>
             <button type="button" id="open-dispatch-plans" class="button button-plain button-compact">
                 <span data-icon="folder" aria-hidden="true"></span> Load optimized plan
             </button>
         </div>
     </header>
 
-    <section class="dispatch-toolbar panel" aria-label="Simulation controls">
-        <div class="dispatch-clock">
-            <div class="dispatch-section-line">
-                <span id="clock-label">Virtual shift clock</span>
-                <span id="shift-status" class="status-badge" data-state="empty">No plan</span>
-            </div>
-            <time id="shift-clock" datetime="PT0S" aria-labelledby="clock-label">00:00:00</time>
-        </div>
-        <div class="dispatch-controls">
-            <div class="dispatch-actions">
-                <button type="button" id="shift-action" class="button button-primary" disabled>
-                    <span data-icon="play" aria-hidden="true"></span> <span id="shift-action-label">Start</span>
-                </button>
-                <button type="button" id="shift-reset" class="button button-plain" disabled>
-                    <span data-icon="reset" aria-hidden="true"></span> Reset
-                </button>
-                <button type="button" id="shift-reoptimize" class="button button-plain" disabled>
-                    <span data-icon="route" aria-hidden="true"></span> Reoptimize
-                </button>
-                <button type="button" id="shift-end" class="button button-plain" hidden>End shift</button>
-            </div>
-            <div id="shift-speeds" class="segment-control dispatch-speeds" role="group" aria-label="Simulation speed">
-                <button type="button" data-speed="1" aria-pressed="true" disabled>1×</button>
-                <button type="button" data-speed="5" aria-pressed="false" disabled>5×</button>
-                <button type="button" data-speed="10" aria-pressed="false" disabled>10×</button>
-                <button type="button" data-speed="30" aria-pressed="false" disabled>30×</button>
-                <button type="button" data-speed="60" aria-pressed="false" disabled>60×</button>
-            </div>
-        </div>
-        <div class="dispatch-fleet">
-            <div class="dispatch-section-line">
-                <label for="fleet-progress">Fleet deliveries</label>
-                <strong id="fleet-progress-label">—</strong>
-            </div>
-            <progress id="fleet-progress" max="1" value="0" aria-describedby="fleet-progress-label"></progress>
-        </div>
-        <div class="dispatch-incident-settings" role="group" aria-label="Incident settings">
-            <div class="dispatch-setting">
-                <label for="incident-preset">Incident preset</label>
-                <select id="incident-preset" aria-describedby="incident-preset-help" disabled>
-                    <option value="INCIDENT_FREE">Incident-free</option>
-                    <option value="REALISTIC" selected>Realistic</option>
-                    <option value="CHALLENGING">Challenging</option>
-                    <option value="STRESS_TEST">Stress test</option>
-                </select>
-            </div>
-            <p id="incident-preset-help" class="dispatch-setting-help">Base incident probabilities (1×).</p>
-            <form id="shift-seed-form" class="dispatch-seed-form">
-                <div class="dispatch-setting">
-                    <label for="shift-seed">Seed override</label>
-                    <input id="shift-seed" type="text" placeholder="Optional integer" autocomplete="off" spellcheck="false" disabled>
+    <div class="dispatch-grid" id="dispatch-layout">
+        <div class="dispatch-main-column" id="dispatch-main-column">
+            <section class="dispatch-toolbar panel" id="dispatch-controls-panel" aria-label="Simulation controls" tabindex="0">
+                <div class="dispatch-clock">
+                    <div class="dispatch-section-line">
+                        <span id="clock-label">Shift clock</span>
+                        <span id="shift-status" class="status-badge" data-state="empty">No plan</span>
+                    </div>
+                    <time id="shift-clock" datetime="PT0S" aria-labelledby="clock-label">00:00:00</time>
                 </div>
-                <button type="submit" id="apply-seed" class="button button-plain button-compact" disabled>Apply</button>
-                <button type="button" id="new-seed" class="button button-plain button-compact" disabled>New seed</button>
-            </form>
-            <p class="dispatch-seed-value"><span id="active-seed-label">Active seed</span>
-                <output id="active-seed" aria-labelledby="active-seed-label">—</output>
-            </p>
-            <div id="dispatch-development-settings" class="dispatch-setting" hidden>
-                <label for="forced-incident">Force incident (development)</label>
-                <select id="forced-incident" disabled>
-                    <option value="">Off</option>
-                    <option value="TRAFFIC_CONGESTION">Traffic congestion</option>
-                    <option value="ROAD_CLOSURE">Road closure</option>
-                    <option value="FLAT_TIRE">Flat tire</option>
-                    <option value="SICK_DRIVER">Driver called in sick</option>
-                    <option value="VEHICLE_BREAKDOWN">Vehicle breakdown</option>
-                </select>
-                <label for="forced-incident-driver">Affected driver</label>
-                <select id="forced-incident-driver" disabled>
-                    <option value="">All eligible drivers</option>
-                </select>
-            </div>
-        </div>
-        <div id="shift-intervention-notice" class="dispatch-shift-notice dispatch-section-line" hidden>
-            <p id="shift-intervention-status" role="status"></p>
-            <button type="button" id="shift-recover" class="text-button" data-reoptimization="RECOVER_OUTSTANDING">Recover work</button>
-        </div>
-    </section>
-
-    <div class="dispatch-grid">
-        <section class="map-workspace panel dispatch-map" aria-labelledby="route-map-title">
-            <header class="map-heading">
-                <div class="map-heading-text">
-                    <span class="map-heading-mark" data-icon="map" aria-hidden="true"></span>
-                    <div>
-                        <h2 id="route-map-title">Shift map</h2>
-                        <p id="dispatch-map-subtitle">Simulated driver positions</p>
+                <div class="dispatch-controls">
+                    <div class="dispatch-actions">
+                        <button type="button" id="shift-action" class="button button-primary" disabled>
+                            <span data-icon="play" aria-hidden="true"></span> <span id="shift-action-label">Start</span>
+                        </button>
+                        <button type="button" id="shift-reset" class="button button-plain" disabled>
+                            <span data-icon="reset" aria-hidden="true"></span> Reset
+                        </button>
+                        <button type="button" id="shift-reoptimize" class="button button-plain" disabled>
+                            <span data-icon="route" aria-hidden="true"></span> Reoptimize
+                        </button>
+                        <button type="button" id="shift-end" class="button button-plain" hidden>End shift</button>
+                    </div>
+                    <div id="shift-speeds" class="segment-control dispatch-speeds" role="group" aria-label="Simulation speed">
+                        <button type="button" data-speed="1" aria-pressed="true" disabled>1×</button>
+                        <button type="button" data-speed="5" aria-pressed="false" disabled>5×</button>
+                        <button type="button" data-speed="10" aria-pressed="false" disabled>10×</button>
+                        <button type="button" data-speed="30" aria-pressed="false" disabled>30×</button>
+                        <button type="button" data-speed="60" aria-pressed="false" disabled>60×</button>
                     </div>
                 </div>
-                <button type="button" class="button button-plain button-compact" id="dispatch-fit-map" disabled>
-                    <span data-icon="focus" aria-hidden="true"></span> Fit map
-                </button>
-            </header>
-            <div class="map-frame">
-                <div id="route-map" aria-label="Interactive map of simulated routes and drivers"></div>
-                <div class="dispatch-map-preview" id="dispatch-map-preview" hidden>
-                    <p role="status"><span class="dispatch-preview-line" aria-hidden="true"></span> Dashed lines show proposed routes.</p>
-                    <button type="button" id="reoptimization-return" class="button button-plain button-compact">Back to recommendation</button>
+                <div class="dispatch-fleet">
+                    <div class="dispatch-section-line">
+                        <label for="fleet-progress">Fleet deliveries</label>
+                        <strong id="fleet-progress-label">—</strong>
+                    </div>
+                    <progress id="fleet-progress" max="1" value="0" aria-describedby="fleet-progress-label"></progress>
                 </div>
-                <div class="map-callout" id="dispatch-map-empty">
-                    <span class="map-callout-mark" data-icon="route" aria-hidden="true"></span>
-                    <div><strong>Load an optimized plan</strong><p>Its saved assignments will appear on the map.</p></div>
+                <div class="dispatch-incident-settings" role="group" aria-label="Incident settings">
+                    <div class="dispatch-setting">
+                        <label for="incident-preset">Incident preset</label>
+                        <select id="incident-preset" aria-describedby="incident-preset-help" disabled>
+                            <option value="INCIDENT_FREE">Incident-free</option>
+                            <option value="REALISTIC" selected>Realistic</option>
+                            <option value="CHALLENGING">Challenging</option>
+                            <option value="STRESS_TEST">Stress test</option>
+                        </select>
+                    </div>
+                    <p id="incident-preset-help" class="dispatch-setting-help">Base incident probabilities (1×).</p>
+                    <form id="shift-seed-form" class="dispatch-seed-form">
+                        <div class="dispatch-setting">
+                            <label for="shift-seed">Seed override</label>
+                            <input id="shift-seed" type="text" placeholder="Optional integer" autocomplete="off" spellcheck="false" disabled>
+                        </div>
+                        <button type="submit" id="apply-seed" class="button button-plain button-compact" disabled>Apply</button>
+                        <button type="button" id="new-seed" class="button button-plain button-compact" disabled>New seed</button>
+                    </form>
+                    <p class="dispatch-seed-value"><span id="active-seed-label">Active seed</span>
+                        <output id="active-seed" aria-labelledby="active-seed-label">—</output>
+                    </p>
+                    <div id="dispatch-development-settings" class="dispatch-development-settings" hidden>
+                        <div class="dispatch-setting">
+                            <label for="forced-incident">Force incident (development)</label>
+                            <select id="forced-incident" disabled>
+                                <option value="">Off</option>
+                                <option value="TRAFFIC_CONGESTION">Traffic congestion</option>
+                                <option value="ROAD_CLOSURE">Road closure</option>
+                                <option value="FLAT_TIRE">Flat tire</option>
+                                <option value="SICK_DRIVER">Driver called in sick</option>
+                                <option value="VEHICLE_BREAKDOWN">Vehicle breakdown</option>
+                            </select>
+                        </div>
+                        <div class="dispatch-setting">
+                            <label for="forced-incident-driver">Affected driver</label>
+                            <select id="forced-incident-driver" disabled>
+                                <option value="">All eligible drivers</option>
+                            </select>
+                        </div>
+                    </div>
                 </div>
-                <div class="map-callout map-unavailable" id="dispatch-map-unavailable" hidden>
-                    <span class="map-callout-mark" data-icon="info" aria-hidden="true"></span>
-                    <div><strong>Map notice</strong><p id="dispatch-map-unavailable-text"></p></div>
+                <div id="shift-intervention-notice" class="dispatch-shift-notice dispatch-section-line" hidden>
+                    <p id="shift-intervention-status" role="status"></p>
+                    <button type="button" id="shift-recover" class="text-button" data-reoptimization="RECOVER_OUTSTANDING">Recover work</button>
                 </div>
-            </div>
-            <section class="shift-summary" id="shift-summary" aria-labelledby="shift-summary-title" hidden>
+            </section>
+
+            <section class="shift-summary panel" id="shift-summary" aria-labelledby="shift-summary-title" hidden>
                 <div class="dispatch-section-line">
                     <h2 id="shift-summary-title"><span data-icon="chart" aria-hidden="true"></span> Shift summary</h2>
                     <span id="summary-outcome" class="status-badge"></span>
@@ -187,42 +166,89 @@
                 <p class="shift-summary-detail" id="summary-incident-breakdown" hidden></p>
                 <p class="shift-summary-detail" id="summary-settings"></p>
             </section>
-        </section>
 
-        <div class="dispatch-sidebar">
-            <section class="dispatch-side-panel panel" aria-labelledby="dispatch-drivers-title">
+            <div class="dispatch-splitter dispatch-splitter-row dispatch-splitter-map" id="dispatch-split-map" role="separator"
+                 aria-orientation="horizontal" aria-label="Simulation controls height" aria-controls="dispatch-controls-panel" tabindex="0"></div>
+
+            <section class="map-workspace panel dispatch-map" id="dispatch-map-panel" aria-labelledby="route-map-title">
+                <header class="map-heading">
+                    <div class="map-heading-text">
+                        <span class="map-heading-mark" data-icon="map" aria-hidden="true"></span>
+                        <div>
+                            <h2 id="route-map-title">Shift map</h2>
+                            <p id="dispatch-map-subtitle">Simulated driver positions</p>
+                        </div>
+                    </div>
+                    <button type="button" class="button button-plain button-compact" id="dispatch-fit-map" disabled>
+                        <span data-icon="focus" aria-hidden="true"></span> Fit map
+                    </button>
+                </header>
+                <div class="map-frame">
+                    <div id="route-map" aria-label="Interactive map of simulated routes and drivers"></div>
+                    <div class="dispatch-map-preview" id="dispatch-map-preview" hidden>
+                        <p role="status"><span class="dispatch-preview-line" aria-hidden="true"></span> Dashed lines show proposed routes.</p>
+                        <button type="button" id="reoptimization-return" class="button button-plain button-compact">Back to recommendation</button>
+                    </div>
+                    <div class="map-callout" id="dispatch-map-empty">
+                        <span class="map-callout-mark" data-icon="route" aria-hidden="true"></span>
+                        <div><strong>Load an optimized plan</strong><p>Its saved assignments will appear on the map.</p></div>
+                    </div>
+                    <div class="map-callout map-unavailable" id="dispatch-map-unavailable" hidden>
+                        <span class="map-callout-mark" data-icon="info" aria-hidden="true"></span>
+                        <div><strong>Map notice</strong><p id="dispatch-map-unavailable-text"></p></div>
+                    </div>
+                </div>
+            </section>
+        </div>
+
+        <div class="dispatch-splitter dispatch-splitter-column" id="dispatch-split-columns" role="separator"
+             aria-orientation="vertical" aria-label="Simulation controls and map width" aria-controls="dispatch-main-column" tabindex="0"></div>
+
+        <div class="dispatch-sidebar" id="dispatch-sidebar">
+            <section class="dispatch-side-panel panel" id="dispatch-drivers-panel" aria-labelledby="dispatch-drivers-title">
                 <div class="dispatch-side-heading">
                     <h2 id="dispatch-drivers-title"><span data-icon="truck" aria-hidden="true"></span> Drivers</h2>
                     <span class="count" id="dispatch-driver-count"></span>
                 </div>
-                <p class="empty-text" id="dispatch-drivers-empty">Load a plan to see its drivers.</p>
-                <ul id="dispatch-driver-list" class="dispatch-driver-list"></ul>
-            </section>
-            <section id="dispatch-unassigned" class="dispatch-side-panel panel" aria-labelledby="dispatch-unassigned-title" hidden>
-                <div class="dispatch-side-heading">
-                    <h2 id="dispatch-unassigned-title"><span data-icon="pin" aria-hidden="true"></span> Unassigned deliveries</h2>
-                    <span class="count" id="dispatch-unassigned-count"></span>
+                <div class="dispatch-drivers-scroll" id="dispatch-drivers-scroll" role="region" tabindex="0"
+                     aria-labelledby="dispatch-drivers-title">
+                    <section id="dispatch-unassigned" aria-labelledby="dispatch-unassigned-title" hidden>
+                        <div class="dispatch-side-heading">
+                            <h3 id="dispatch-unassigned-title"><span data-icon="pin" aria-hidden="true"></span> Unassigned deliveries</h3>
+                            <span class="count" id="dispatch-unassigned-count"></span>
+                        </div>
+                        <div class="dispatch-incident-actions">
+                            <button type="button" id="dispatch-assign-queue" class="text-button dispatch-manage">Assign deliveries</button>
+                            <button type="button" id="dispatch-recover-queue" class="text-button" data-reoptimization="RECOVER_OUTSTANDING">Recover work</button>
+                        </div>
+                        <p class="dispatch-driver-outstanding" id="dispatch-unassigned-list"></p>
+                    </section>
+                    <p class="empty-text" id="dispatch-drivers-empty">Load a plan to see its drivers.</p>
+                    <ul id="dispatch-driver-list" class="dispatch-driver-list"></ul>
                 </div>
-                <p class="dispatch-driver-outstanding" id="dispatch-unassigned-list"></p>
-                <div class="dispatch-incident-actions">
-                    <button type="button" id="dispatch-assign-queue" class="text-button dispatch-manage">Assign deliveries</button>
-                    <button type="button" id="dispatch-recover-queue" class="text-button" data-reoptimization="RECOVER_OUTSTANDING">Recover work</button>
-                </div>
             </section>
-            <section class="dispatch-side-panel dispatch-incident-center panel" aria-labelledby="dispatch-incidents-title">
+
+            <div class="dispatch-splitter dispatch-splitter-row" id="dispatch-split-drivers" role="separator"
+                 aria-orientation="horizontal" aria-label="Drivers panel height" aria-controls="dispatch-drivers-panel" tabindex="0"></div>
+
+            <section class="dispatch-side-panel dispatch-incident-center panel" id="dispatch-incidents-panel" aria-labelledby="dispatch-incidents-title">
                 <div class="dispatch-side-heading">
                     <h2 id="dispatch-incidents-title"><span data-icon="info" aria-hidden="true"></span> Incident center</h2>
                     <p class="dispatch-incident-counts" id="incident-counts">0 active · 0 resolved</p>
                 </div>
                 <p class="empty-text" id="dispatch-incidents-empty">No incidents have occurred.</p>
-                <ul id="dispatch-incidents" class="dispatch-incident-list" tabindex="0" aria-label="Shift incidents" hidden></ul>
+                <ul id="dispatch-incidents" class="dispatch-incident-list" tabindex="0" aria-labelledby="dispatch-incidents-title" hidden></ul>
             </section>
-            <section class="dispatch-side-panel dispatch-log panel" aria-labelledby="dispatch-events-title">
+
+            <div class="dispatch-splitter dispatch-splitter-row" id="dispatch-split-incidents" role="separator"
+                 aria-orientation="horizontal" aria-label="Incident center height" aria-controls="dispatch-incidents-panel" tabindex="0"></div>
+
+            <section class="dispatch-side-panel dispatch-log panel" id="dispatch-events-panel" aria-labelledby="dispatch-events-title">
                 <div class="dispatch-side-heading">
                     <h2 id="dispatch-events-title"><span data-icon="clock" aria-hidden="true"></span> Event log</h2>
                 </div>
                 <p class="empty-text" id="dispatch-events-empty">Shift events appear here after departure.</p>
-                <ol id="dispatch-events" class="dispatch-events" tabindex="0" aria-label="Chronological simulation events" hidden></ol>
+                <ol id="dispatch-events" class="dispatch-events" tabindex="0" aria-labelledby="dispatch-events-title" hidden></ol>
             </section>
         </div>
     </div>

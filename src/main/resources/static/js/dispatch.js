@@ -3,6 +3,7 @@ import {canIntervene, DispatchInterventions} from "./dispatch-interventions.js";
 import {DispatchMap} from "./dispatch-map.js";
 import {DispatchReoptimization} from "./dispatch-reoptimization.js";
 import {DispatchSession} from "./dispatch-session.js";
+import {initDispatchWorkspace} from "./dispatch-workspace.js";
 import {button, colorOf, fillIcons, icon, node, notify} from "./workspace-ui.js";
 
 fillIcons();
@@ -26,11 +27,14 @@ const seedInput = $("shift-seed");
 const forcedSelect = $("forced-incident");
 const forcedDriverSelect = $("forced-incident-driver");
 
+const workspace = initDispatchWorkspace();
 const map = new DispatchMap($("route-map"), message => {
     $("dispatch-map-unavailable").hidden = !message;
     $("dispatch-map-unavailable-text").textContent = message;
 });
 const driverCards = new Map();
+const incidentRows = new Map();
+const incidentPriority = {REQUIRES_INTERVENTION: 0, ACTIVE: 1};
 const speeds = [...$("shift-speeds").querySelectorAll("button")];
 const plansDialog = $("dispatch-plans-dialog");
 let scenario;
@@ -68,6 +72,7 @@ async function request(path, {method = "GET", payload, signal, keepalive} = {}) 
 }
 
 function renderScenario(loaded, attribution) {
+    workspace.setCompleted(false);
     scenario = loaded;
     map.load(scenario, attribution);
     $("dispatch-map-empty").hidden = Boolean(scenario);
@@ -76,6 +81,7 @@ function renderScenario(loaded, attribution) {
         : "Simulated driver positions";
 
     driverCards.clear();
+    incidentRows.clear();
     clearSeedInput();
     forcedDriverSelect.replaceChildren(new Option("All eligible drivers", ""));
     const driverList = $("dispatch-driver-list");
@@ -91,12 +97,10 @@ function renderScenario(loaded, attribution) {
         const status = node("span", "status-badge");
         const locate = button("icon-button", "Locate " + name + " on map", () => map.locate(driverId), icon("focus"));
         locate.hidden = !map.ready;
-        const heading = node("div", "dispatch-driver-heading", swatch, node("h3", null, name), status, locate);
         const destination = node("strong");
         const target = node("p", "dispatch-destination", destination);
-        const progress = node("span");
-        const eta = node("span");
-        const metrics = node("div", "dispatch-driver-metrics", progress, eta);
+        const progress = node("p", "dispatch-driver-progress");
+        const eta = node("p", "dispatch-driver-eta");
         const incident = node("p", "dispatch-driver-incident");
         const outstanding = node("p", "dispatch-driver-outstanding");
         const manage = button("text-button dispatch-manage", null, () => interventions.open(driverId), "Manage assignments");
@@ -107,7 +111,20 @@ function renderScenario(loaded, attribution) {
         recover.setAttribute("aria-label", "Recover work for " + name);
         const actions = node("div", "dispatch-incident-actions", manage, recover);
         incident.hidden = outstanding.hidden = true;
-        const element = node("li", "dispatch-driver-card", heading, target, metrics, incident, outstanding, actions);
+        const details = node("div", "dispatch-driver-details", target, eta, incident, outstanding);
+        details.id = "dispatch-driver-details-" + index;
+        details.hidden = true;
+        const toggle = button("icon-button dispatch-driver-toggle", "Show details for " + name, () => {
+            details.hidden = !details.hidden;
+            toggle.setAttribute("aria-expanded", String(!details.hidden));
+            toggle.title = (details.hidden ? "Show" : "Hide") + " details for " + name;
+            toggle.setAttribute("aria-label", toggle.title);
+        }, icon("chevron"));
+        toggle.setAttribute("aria-controls", details.id);
+        toggle.setAttribute("aria-expanded", "false");
+        const heading = node("div", "dispatch-driver-heading", swatch, node("h3", null, name), status, locate, toggle);
+        const overview = node("div", "dispatch-driver-overview", progress, actions);
+        const element = node("li", "dispatch-driver-card", heading, overview, details);
         driverCards.set(driverId, {
             status, destination, progress, eta, incident, outstanding, element, manage, recover,
             name, stopNames: new Map(legs.map(({destination}) => [destination.id, destination.name])),
@@ -279,8 +296,10 @@ function updateEvents(events) {
     }
     $("dispatch-events-empty").hidden = Boolean(events.length);
     panel.hidden = !events.length;
-    const atBottom = panel.scrollHeight - (panel.scrollTop + panel.clientHeight) < 16;
-    for (const event of events.slice(panel.childElementCount)) {
+    const appended = events.slice(panel.childElementCount);
+    if (!appended.length) return;
+    const atBottom = panel.scrollHeight - (panel.scrollTop + panel.clientHeight) <= 2;
+    for (const event of appended) {
         const time = node("time");
         setClock(time, event.elapsedMillis);
         const row = node("li", null, time, reoptimization.renderEvent(event));
@@ -289,6 +308,27 @@ function updateEvents(events) {
         panel.append(row);
     }
     if (atBottom) panel.scrollTop = panel.scrollHeight;
+}
+
+function createIncidentRow(incident) {
+    const status = node("span", "status-badge");
+    const heading = node("div", "dispatch-section-line", node("strong", null, incidentNames[incident.type]), status);
+    const occurred = node("time");
+    setClock(occurred, incident.occurredAtMillis);
+    const recovery = node("time");
+    const estimate = node("span", null, " · Est. recovery ", recovery);
+    const unavailable = node("span", null, " · Permanently unavailable");
+    const detail = node("p", null, driverCards.get(incident.driverId)?.name || "Driver", " · ", occurred, estimate, unavailable);
+    const counts = node("p");
+    const acknowledgedAt = node("time");
+    const acknowledged = node("span", null, "Acknowledged ", acknowledgedAt);
+    const acknowledge = button("text-button", null, () => acknowledgeIncident(incident.id), "Acknowledge");
+    const manage = button("text-button", null, () => interventions.open(incident.driverId), "Manage assignments");
+    const optimize = button("text-button", null, null);
+    const actions = node("div", "dispatch-incident-actions", acknowledged, acknowledge, manage, optimize);
+    const element = node("li", null, heading, detail, counts, actions);
+    element.dataset.incidentId = incident.id;
+    return {element, status, recovery, estimate, unavailable, counts, acknowledged, acknowledgedAt, acknowledge, manage, optimize};
 }
 
 function updateIncidents(snapshot, previous) {
@@ -301,7 +341,8 @@ function updateIncidents(snapshot, previous) {
     const list = $("dispatch-incidents");
     list.hidden = !incidents.length;
     if (!incidents.length) {
-        list.replaceChildren();
+        if (incidentRows.size) list.replaceChildren();
+        incidentRows.clear();
         return;
     }
     const remainingCount = (state, driverId) => state?.drivers.find(driver => driver.driverId === driverId)?.remainingStopIds.length ?? 0;
@@ -313,47 +354,58 @@ function updateIncidents(snapshot, previous) {
             && remainingCount(snapshot, driverId) === remainingCount(previous, driverId))) {
         return;
     }
+    const scrollTop = list.scrollTop;
+    const listTop = scrollTop ? list.getBoundingClientRect().top : 0;
+    const anchor = scrollTop && [...list.children].find(row => row.getBoundingClientRect().bottom > listTop);
+    const anchorTop = anchor && anchor.getBoundingClientRect().top;
+    const focused = list.contains(document.activeElement) && document.activeElement;
+    const currentIds = new Set(incidents.map(({id}) => id));
+    for (const [id, row] of incidentRows) {
+        if (currentIds.has(id)) continue;
+        row.element.remove();
+        incidentRows.delete(id);
+    }
     const ordered = [...incidents].reverse().sort((left, right) =>
-        Number(left.status === "RESOLVED") - Number(right.status === "RESOLVED"));
-    const rows = ordered.map(incident => {
-        const status = node("span", "status-badge", incidentStatuses[incident.status]);
-        status.dataset.state = incident.status.toLowerCase();
-        const heading = node("div", "dispatch-section-line", node("strong", null, incidentNames[incident.type]), status);
-        const occurred = node("time");
-        setClock(occurred, incident.occurredAtMillis);
-        const detail = node("p", null, driverCards.get(incident.driverId)?.name || "Driver", " · ", occurred);
-        if (incident.status === "REQUIRES_INTERVENTION") detail.append(" · Permanently unavailable");
-        if (incident.status === "ACTIVE" && incident.recoveryAtMillis != null) {
-            const recovery = node("time");
-            setClock(recovery, incident.recoveryAtMillis);
-            detail.append(" · Est. recovery ", recovery);
+        (incidentPriority[left.status] ?? 2) - (incidentPriority[right.status] ?? 2));
+    let next = list.firstElementChild;
+    const actionable = canIntervene(snapshot);
+    for (const incident of ordered) {
+        const row = incidentRows.get(incident.id) || createIncidentRow(incident);
+        incidentRows.set(incident.id, row);
+        const remaining = remainingCount(snapshot, incident.driverId);
+        const temporary = incident.status === "ACTIVE";
+        const permanent = incident.status === "REQUIRES_INTERVENTION";
+        const acknowledgedAt = incident.acknowledgedAtMillis;
+        setText(row.status, incidentStatuses[incident.status]);
+        row.status.dataset.state = incident.status.toLowerCase();
+        setText(row.counts, remaining + " outstanding deliveries");
+        row.estimate.hidden = !temporary || incident.recoveryAtMillis == null;
+        if (!row.estimate.hidden) setClock(row.recovery, incident.recoveryAtMillis);
+        row.unavailable.hidden = !permanent;
+        row.acknowledged.hidden = acknowledgedAt == null;
+        if (!row.acknowledged.hidden) setClock(row.acknowledgedAt, acknowledgedAt);
+        for (const [control, available] of [[row.acknowledge, acknowledgedAt == null], [row.manage, remaining > 0]]) {
+            control.toggleAttribute("data-dispatch-intervention", available);
+            control.hidden = !available || !actionable;
         }
-        const counts = node("p", null, remainingCount(snapshot, incident.driverId) + " outstanding deliveries");
-        const actions = node("div", "dispatch-incident-actions");
-        if (incident.acknowledgedAtMillis != null) {
-            const acknowledged = node("time");
-            setClock(acknowledged, incident.acknowledgedAtMillis);
-            actions.append(node("span", null, "Acknowledged ", acknowledged));
-        } else if (canIntervene(snapshot)) {
-            const acknowledge = button("text-button", null, () => acknowledgeIncident(incident.id), "Acknowledge");
-            acknowledge.dataset.dispatchIntervention = "";
-            actions.append(acknowledge);
+        if (temporary || permanent && remaining) {
+            row.optimize.dataset.reoptimization = temporary ? "REOPTIMIZE_FLEET" : "RECOVER_OUTSTANDING";
+            setText(row.optimize, temporary ? "Reoptimize routes" : "Recover work");
+        } else {
+            delete row.optimize.dataset.reoptimization;
         }
-        if (canIntervene(snapshot) && remainingCount(snapshot, incident.driverId)) {
-            const manage = button("text-button", null, () => interventions.open(incident.driverId), "Manage assignments");
-            manage.dataset.dispatchIntervention = "";
-            actions.append(manage);
-        }
-        if (canIntervene(snapshot) && (incident.status === "ACTIVE"
-            || incident.status === "REQUIRES_INTERVENTION" && remainingCount(snapshot, incident.driverId))) {
-            const temporary = incident.status === "ACTIVE";
-            const optimize = button("text-button", null, null, temporary ? "Reoptimize routes" : "Recover work");
-            optimize.dataset.reoptimization = temporary ? "REOPTIMIZE_FLEET" : "RECOVER_OUTSTANDING";
-            actions.append(optimize);
-        }
-        return node("li", null, heading, detail, counts, actions);
-    });
-    list.replaceChildren(...rows);
+        row.optimize.hidden = !actionable || !row.optimize.hasAttribute("data-reoptimization");
+        if (row.element !== next) list.insertBefore(row.element, next);
+        next = row.element.nextElementSibling;
+    }
+    if (focused && focused !== document.activeElement && list.contains(focused) && !focused.hidden) {
+        focused.focus({preventScroll: true});
+    }
+    if (anchor && list.contains(anchor)) {
+        list.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
+    } else if (scrollTop) {
+        list.scrollTop = scrollTop;
+    }
 }
 
 async function acknowledgeIncident(incidentId) {
@@ -423,6 +475,7 @@ function updateSummary(summary, snapshot) {
 }
 
 function renderSnapshot(snapshot, previous) {
+    workspace.setCompleted(snapshot?.status === "COMPLETED");
     const clock = $("shift-clock");
     setClock(clock, snapshot?.elapsedMillis || 0);
     const progress = $("fleet-progress");
@@ -455,7 +508,7 @@ function updateNotifications(snapshot, previous) {
     if (snapshot?.status === "COMPLETED" && previous?.status !== "COMPLETED") {
         messages.push(incomplete ? "Shift ended incomplete. Review the final summary."
             : fleetIncomplete ? "All deliveries completed. Fleet recovery is incomplete."
-            : "Shift completed. The final summary is available below the map.");
+            : "Shift completed. Review the final summary.");
     }
     if (messages.length) notify(messages.join(" "), occurrences.length || incomplete || fleetIncomplete
         || snapshot?.status === "INTERVENTION_REQUIRED" ? "warning" : "success");

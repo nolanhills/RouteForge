@@ -44,6 +44,7 @@ function dispatchFixture() {
     let seed = "1234";
     let closureStatus = null;
     let breakdown = false;
+    let breakdownAtMillis;
     let acknowledgedAtMillis = null;
     let owner = "alex";
     let revision = 0;
@@ -58,17 +59,19 @@ function dispatchFixture() {
     const interventions = [];
     const operationalEvents = [];
     const optimizations = [];
+    const historyIncidents = [];
+    const historyEvents = [];
     const snapshot = () => {
         const finished = status === "COMPLETED";
         const completedStops = Number(finished && (!breakdown || owner === "sam" && elapsedMillis === 900000));
         const started = status !== "READY";
-        const incidents = [];
+        const incidents = [...historyIncidents];
         if (closureStatus) {
             incidents.push({id: 1, type: "ROAD_CLOSURE", driverId: "alex", occurredAtMillis: 30000,
                 status: closureStatus, recoveryAtMillis: 630000});
         }
         if (breakdown) {
-            incidents.push({id: 2, type: "VEHICLE_BREAKDOWN", driverId: "alex", occurredAtMillis: elapsedMillis,
+            incidents.push({id: 2, type: "VEHICLE_BREAKDOWN", driverId: "alex", occurredAtMillis: breakdownAtMillis,
                 status: "REQUIRES_INTERVENTION", recoveryAtMillis: null, acknowledgedAtMillis});
         }
         const state = breakdown ? "UNAVAILABLE" : finished ? "FINISHED" : closureStatus === "ACTIVE" ? "IMMOBILIZED"
@@ -78,7 +81,8 @@ function dispatchFixture() {
             revision, recoveryPossible: Boolean(breakdown), pendingPreviewId: preview?.id ?? null,
             deliveries: [{stop: delivery, driverId: owner, state: completedStops ? "COMPLETED"
                 : !owner ? "UNASSIGNED" : started ? "EN_ROUTE" : "ASSIGNED"}],
-            activeIncidents: Number(closureStatus === "ACTIVE"), resolvedIncidents: Number(closureStatus === "RESOLVED"),
+            activeIncidents: incidents.filter(incident => incident.status === "ACTIVE").length,
+            resolvedIncidents: incidents.filter(incident => incident.status === "RESOLVED").length,
             developmentIncidentsEnabled: false, forcedIncident: null,
             drivers: [
                 {driverId: "alex", name: "Alex", state, destination: completedStops ? null : delivery,
@@ -106,17 +110,18 @@ function dispatchFixture() {
                 ...(closureStatus ? [{elapsedMillis: 30000, type: "INCIDENT_OCCURRED", message: "Alex stopped for a road closure."}] : []),
                 ...(closureStatus === "RESOLVED" ? [{elapsedMillis: 630000, type: "INCIDENT_RESOLVED",
                     message: "Alex resumed after the road closure."}] : []),
-                ...(breakdown ? [{elapsedMillis, type: "INCIDENT_OCCURRED",
+                ...(breakdown ? [{elapsedMillis: breakdownAtMillis, type: "INCIDENT_OCCURRED",
                     message: "Alex became unavailable after a vehicle breakdown."}] : []),
                 ...operationalEvents,
+                ...historyEvents,
                 ...(completedStops ? [{elapsedMillis: elapsedMillis - 60000, message: (owner === "sam" ? "Sam" : "Alex") + " completed Library."},
                     {elapsedMillis, message: (owner === "sam" ? "Sam" : "Alex") + " returned to the depot."}] : [])
-            ].map((event, index) => ({...event, id: index + 1})),
+            ].sort((left, right) => left.elapsedMillis - right.elapsedMillis).map((event, index) => ({...event, id: index + 1})),
             summary: finished ? {elapsedMillis, completedStops, totalStops: 1, totalDriveMillis: 120000,
                 totalServiceMillis: 180000, totalDistanceMeters: 800, driversReturned: completedStops, driverCount: 2,
                 outcome: completedStops && !breakdown ? "COMPLETE" : "INCOMPLETE", plannedCompletionMillis: 300000,
                 undeliveredStops: 1 - completedStops, unavailableDrivers: Number(breakdown), incidentCount: incidents.length,
-                incidentsByType: Object.fromEntries(incidents.map(incident => [incident.type, 1])),
+                incidentsByType: incidents.reduce((counts, {type}) => ({...counts, [type]: (counts[type] || 0) + 1}), {}),
                 incidentDelayMillis: closureStatus ? 600000 : 0, completionDifferenceMillis: breakdown ? null : 0,
                 actualDistanceMeters: owner === "sam" ? 1100 : breakdown ? 180 : 800,
                 removedDrivers: 0, unassignedStops: Number(owner === null),
@@ -255,6 +260,8 @@ function dispatchFixture() {
                         owner = "alex";
                         operationalEvents.splice(0);
                         optimizations.splice(0);
+                        historyIncidents.splice(0);
+                        historyEvents.splice(0);
                         break;
                     case "SET_SPEED": speed = selected; break;
                     case "CONFIGURE_INCIDENTS":
@@ -284,7 +291,19 @@ function dispatchFixture() {
         obstruct() { elapsedMillis = 30000; closureStatus = "ACTIVE"; },
         waitAtObstruction() { elapsedMillis = 60000; },
         recover() { elapsedMillis = 630000; closureStatus = "RESOLVED"; },
-        breakDown() { elapsedMillis = 650000; breakdown = true; status = "INTERVENTION_REQUIRED"; revision++; },
+        breakDown() { breakdownAtMillis = elapsedMillis = 650000; breakdown = true; status = "INTERVENTION_REQUIRED"; revision++; },
+        addIncidentHistory(count, status = "RESOLVED") {
+            for (let index = 0; index < count; index++) {
+                historyIncidents.push({id: 100 + historyIncidents.length, type: "TRAFFIC_CONGESTION",
+                    driverId: "alex", occurredAtMillis: status === "ACTIVE" ? elapsedMillis : index * 1000, status});
+            }
+        },
+        addEventHistory(count, startMillis = 1000) {
+            for (let index = 0; index < count; index++) {
+                historyEvents.push({elapsedMillis: startMillis + index * 1000,
+                    message: "History event " + (historyEvents.length + 1) + "."});
+            }
+        },
         failRoute() { routeFailure = true; },
         invalidateRecommendation() { staleDecision = true; },
         expireRecommendation() { preview = undefined; },
@@ -316,6 +335,17 @@ async function openDispatch(context, fixture) {
     page.setDefaultTimeout(4500);
     const errors = [];
     page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+        Object.defineProperty(window, "L", {
+            configurable: true,
+            set(leaflet) {
+                Object.defineProperty(window, "L", {value: leaflet, configurable: true, writable: true});
+                leaflet.Map.addInitHook(function () {
+                    if (document.body.classList.contains("dispatch-page")) window.fixtureDispatchMap = this;
+                });
+            }
+        });
+    });
     await page.route(/^https:\/\//, route => route.abort());
     await page.goto("http://127.0.0.1:" + server.address().port);
     await expectText(page, "#connection-text", "Routing configured");
@@ -326,6 +356,438 @@ async function openDispatch(context, fixture) {
     return {page, errors};
 }
 
+async function dragDivider(page, selector, deltaX, deltaY) {
+    const divider = page.locator(selector);
+    await divider.scrollIntoViewIfNeeded();
+    const {x, y, width, height} = await divider.boundingBox();
+    await page.mouse.move(x + width / 2, y + height / 2);
+    await page.mouse.down();
+    await page.mouse.move(x + width / 2 + deltaX, y + height / 2 + deltaY, {steps: 7});
+    await page.mouse.up();
+}
+
+async function workspaceSizes(page) {
+    return page.evaluate(() => {
+        const styles = id => document.getElementById(id).getBoundingClientRect();
+        return {
+            workspace: styles("dispatch-layout").width,
+            sidebar: styles("dispatch-sidebar").width,
+            map: styles("route-map").width,
+            drivers: styles("dispatch-drivers-panel").height,
+            incidents: styles("dispatch-incidents-panel").height,
+            events: styles("dispatch-events-panel").height
+        };
+    });
+}
+
+async function expectControlsColumn(page) {
+    const toolbar = page.locator("#dispatch-main-column > .dispatch-toolbar");
+    const map = page.locator("#dispatch-main-column > #dispatch-map-panel");
+    const [controlsBox, mapBox] = await Promise.all([toolbar.boundingBox(), map.boundingBox()]);
+    assert.ok(Math.abs(controlsBox.x - mapBox.x) <= 1 && Math.abs(controlsBox.width - mapBox.width) <= 1);
+    const overflow = await toolbar.evaluate(element => {
+        const card = element.getBoundingClientRect();
+        return [...element.querySelectorAll(
+            ":scope > *, .dispatch-actions, .dispatch-speeds, .dispatch-seed-form, button, input, select, progress, output"
+        )].filter(control => {
+            if (!control.getClientRects().length) return false;
+            const bounds = control.getBoundingClientRect();
+            return bounds.left < card.left - 1 || bounds.right > card.right + 1
+                || bounds.top < card.top - 1 || bounds.bottom > card.bottom + 1;
+        }).map(control => control.id || control.className);
+    });
+    assert.deepEqual(overflow, [], "Simulation controls overflowing the card");
+    return {controlsBox, mapBox};
+}
+
+async function expectTabOrder(page, controls) {
+    await page.locator("#shift-action").focus();
+    for (const expected of controls) {
+        await page.keyboard.press("Tab");
+        assert.equal(await page.locator(expected).evaluate(element => element === document.activeElement), true, expected);
+    }
+}
+
+async function mapViewport(page) {
+    await page.waitForFunction(() => {
+        const map = window.fixtureDispatchMap;
+        const element = map?.getContainer();
+        return element && !element.querySelector(".leaflet-zoom-anim")
+            && map.getSize().x === element.clientWidth && map.getSize().y === element.clientHeight;
+    });
+    return page.evaluate(() => {
+        const map = window.fixtureDispatchMap;
+        const {x, y} = map.project(map.getCenter());
+        return {x, y, zoom: map.getZoom()};
+    });
+}
+
+async function expectMapViewport(page, before) {
+    const after = await mapViewport(page);
+    assert.equal(after.zoom, before.zoom);
+    assert.ok(Math.abs(after.x - before.x) <= 1 && Math.abs(after.y - before.y) <= 1,
+        `Map center drifted from (${before.x}, ${before.y}) to (${after.x}, ${after.y})`);
+}
+
+async function zoomIn(page) {
+    const before = await mapViewport(page);
+    await page.getByRole("button", {name: "Zoom in"}).click();
+    await page.waitForFunction(zoom => window.fixtureDispatchMap.getZoom() > zoom, before.zoom);
+    return mapViewport(page);
+}
+
+async function scrollState(list) {
+    return list.evaluate(element => ({
+        top: element.scrollTop, overflow: element.scrollHeight - element.clientHeight,
+        remaining: element.scrollHeight - element.clientHeight - element.scrollTop
+    }));
+}
+
+async function expectSplitterLimit(page, id, limit) {
+    await page.waitForFunction(([selector, bound]) => {
+        const handle = document.querySelector(selector);
+        return handle.getAttribute("aria-valuenow") === handle.getAttribute("aria-value" + bound);
+    }, [id, limit]);
+}
+
+async function visibleIncident(list) {
+    return list.evaluate(element => {
+        const top = element.getBoundingClientRect().top;
+        const row = [...element.children].find(candidate => candidate.getBoundingClientRect().bottom > top);
+        return {id: row.dataset.incidentId, offset: row.getBoundingClientRect().top - top};
+    });
+}
+
+test("Dispatch control and map heights are resizable, keyboard accessible, and saved", {timeout: 30000}, async context => {
+    const fixture = dispatchFixture();
+    const {page, errors} = await openDispatch(context, fixture);
+    const dividerId = "#dispatch-split-map";
+    const divider = page.locator(dividerId);
+    const controls = page.locator("#dispatch-controls-panel");
+    const map = page.locator("#route-map");
+    const height = locator => locator.evaluate(element => element.getBoundingClientRect().height);
+
+    assert.equal(await page.getByRole("heading", {name: "Dispatch Simulation"}).count(), 0);
+    assert.equal(await page.getByRole("link", {name: "Dispatch", exact: true}).isVisible(), true);
+    assert.equal(await page.getByRole("button", {name: "Load optimized plan"}).isVisible(), true);
+    await expectText(page, "#clock-label", "Shift clock");
+    const actions = await page.locator(".dispatch-workspace-header").boundingBox();
+    const card = await controls.boundingBox();
+    assert.ok(card.y - (actions.y + actions.height) <= 10);
+    assert.equal(await divider.getAttribute("aria-controls"), "dispatch-controls-panel");
+    assert.equal(await divider.getAttribute("aria-orientation"), "horizontal");
+    assert.equal(await divider.evaluate(element => getComputedStyle(element).cursor), "row-resize");
+
+    await page.getByRole("button", {name: "Start", exact: true}).click();
+    await expectText(page, "#shift-status", "Running");
+    const viewport = await zoomIn(page);
+    const sidebar = await workspaceSizes(page);
+    const initialControls = await height(controls);
+    await dragDivider(page, dividerId, 0, 72);
+    assert.ok(await height(controls) >= initialControls + 60);
+    const smallerMap = await height(map);
+    await dragDivider(page, dividerId, 0, -140);
+    assert.ok(await height(map) > smallerMap + 100);
+    await expectMapViewport(page, viewport);
+
+    await divider.press("End");
+    await expectSplitterLimit(page, dividerId, "max");
+    assert.ok(await height(page.locator("#dispatch-map-panel")) >= 300);
+    await divider.press("Home");
+    await expectSplitterLimit(page, dividerId, "min");
+    assert.equal(await height(controls), 112);
+    await divider.press("ArrowDown");
+    assert.equal(await height(controls), 136);
+    await divider.press("ArrowDown");
+    const preferred = await height(controls);
+    assert.deepEqual(await workspaceSizes(page), sidebar);
+
+    await page.setViewportSize({width: 375, height: 740});
+    assert.equal(await divider.isVisible(), true);
+    assert.equal(await height(controls), preferred);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.getByRole("button", {name: "Pause", exact: true}).click();
+    await expectText(page, "#shift-status", "Paused");
+    await divider.press("Home");
+    await expectTabOrder(page, ["#shift-reset", "#shift-reoptimize", "#shift-end"]);
+    await divider.press("ArrowDown");
+    await divider.press("ArrowDown");
+    await expectMapViewport(page, viewport);
+
+    await page.setViewportSize({width: 1220, height: 780});
+    await page.getByRole("button", {name: "Resume", exact: true}).click();
+    await expectText(page, "#shift-status", "Running");
+    fixture.finish();
+    await expectText(page, "#summary-outcome", "Complete");
+    assert.equal(await divider.isVisible(), false);
+    assert.notEqual(await height(controls), preferred);
+    await expectMapViewport(page, viewport);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", {name: "Reset", exact: true}).click();
+    await expectText(page, "#shift-status", "Ready");
+    assert.equal(await height(controls), preferred);
+
+    await page.reload();
+    await expectText(page, "#shift-status", "No plan");
+    assert.equal(await height(controls), preferred);
+    await page.getByRole("button", {name: "Reset layout"}).click();
+    assert.equal(await controls.evaluate(element => element.closest("#dispatch-layout").style.getPropertyValue("--dispatch-controls-height")), "");
+    await page.reload();
+    assert.notEqual(await height(controls), preferred);
+    assert.deepEqual(errors, []);
+});
+
+test("Dispatch splitters preserve the map and panel scroll while polling and persist across reloads", {timeout: 45000}, async context => {
+    const fixture = dispatchFixture();
+    const {page, errors} = await openDispatch(context, fixture);
+    const columns = page.locator("#dispatch-split-columns");
+    const drivers = page.locator("#dispatch-split-drivers");
+    const incidents = page.locator("#dispatch-split-incidents");
+    const defaults = await workspaceSizes(page);
+    assert.ok(defaults.sidebar / defaults.workspace >= 0.35 && defaults.sidebar / defaults.workspace <= 0.38);
+    assert.ok(defaults.incidents > defaults.drivers && defaults.incidents > defaults.events);
+    assert.equal(await columns.getAttribute("role"), "separator");
+    assert.equal(await columns.getAttribute("aria-orientation"), "vertical");
+    assert.equal(await columns.getAttribute("aria-controls"), "dispatch-main-column");
+    assert.equal(await drivers.getAttribute("aria-orientation"), "horizontal");
+    assert.equal(await columns.evaluate(element => getComputedStyle(element).cursor), "col-resize");
+    assert.equal(await drivers.evaluate(element => getComputedStyle(element).cursor), "row-resize");
+
+    const seed = page.locator("#shift-seed");
+    await seed.fill("42");
+    for (const [key, limit] of [["Home", "min"], ["End", "max"]]) {
+        await columns.press(key);
+        await expectSplitterLimit(page, "#dispatch-split-columns", limit);
+        const {controlsBox, mapBox} = await expectControlsColumn(page);
+        const driversBox = await page.locator("#dispatch-drivers-panel").boundingBox();
+        assert.ok(Math.abs(driversBox.y - controlsBox.y) <= 1 && driversBox.x >= controlsBox.x + controlsBox.width);
+        const cardGap = mapBox.y - (controlsBox.y + controlsBox.height);
+        assert.ok(cardGap >= 0 && cardGap <= 24);
+        await expectTabOrder(page, ["#shift-speeds button[data-speed='1']", "#shift-speeds button[data-speed='5']",
+            "#shift-speeds button[data-speed='10']", "#shift-speeds button[data-speed='30']", "#shift-speeds button[data-speed='60']",
+            "#incident-preset", "#shift-seed", "#apply-seed", "#new-seed"]);
+    }
+    await seed.fill("");
+    await page.getByRole("button", {name: "Reset layout"}).click();
+    assert.deepEqual(await workspaceSizes(page), defaults);
+
+    await page.getByRole("button", {name: "Start", exact: true}).click();
+    fixture.obstruct();
+    await expectText(page, "#shift-clock", "00:00:30");
+    const viewport = await zoomIn(page);
+    await dragDivider(page, "#dispatch-split-columns", -75, 0);
+    const wider = await workspaceSizes(page);
+    assert.ok(wider.sidebar > defaults.sidebar + 60 && wider.map < defaults.map - 60);
+    await expectControlsColumn(page);
+    await expectMapViewport(page, viewport);
+
+    fixture.addIncidentHistory(20);
+    fixture.addEventHistory(30, 31000);
+    const incidentLog = page.locator("#dispatch-incidents");
+    const eventLog = page.locator("#dispatch-events");
+    await eventLog.getByText("History event 30.", {exact: true}).waitFor();
+    const active = incidentLog.locator("li").first();
+    assert.match(await active.innerText(), /Road closure.*Active/s);
+    await active.getByRole("button", {name: "Acknowledge"}).waitFor();
+    await active.getByRole("button", {name: "Manage assignments"}).waitFor();
+    await active.getByRole("button", {name: "Reoptimize routes"}).waitFor();
+    const alex = page.locator(".dispatch-driver-card").filter({hasText: "Alex"});
+    const detail = alex.getByRole("button", {name: "Show details for Alex"});
+    await detail.click();
+    assert.equal(await alex.getByRole("button", {name: "Hide details for Alex"}).getAttribute("aria-expanded"), "true");
+    assert.equal(await page.getByRole("button", {name: "Show details for Sam"}).getAttribute("aria-expanded"), "false");
+
+    await dragDivider(page, "#dispatch-split-drivers", 0, -18);
+    const moreIncidents = await workspaceSizes(page);
+    assert.ok(moreIncidents.drivers < wider.drivers - 10 && moreIncidents.incidents > wider.incidents + 10);
+    await dragDivider(page, "#dispatch-split-incidents", 0, -28);
+    const moreEvents = await workspaceSizes(page);
+    assert.ok(moreEvents.events > moreIncidents.events + 20 && moreEvents.incidents < moreIncidents.incidents - 20);
+    assert.ok(Math.abs(moreEvents.drivers - moreIncidents.drivers) <= 1);
+    await expectMapViewport(page, viewport);
+
+    await incidentLog.evaluate(element => { element.scrollTop = 140; });
+    await eventLog.evaluate(element => { element.scrollTop = 65; });
+    const reviewingIncidents = await scrollState(incidentLog);
+    const reviewingEvents = await scrollState(eventLog);
+    assert.ok(reviewingIncidents.top > 0 && reviewingEvents.top > 0 && reviewingEvents.remaining > 16);
+    fixture.waitAtObstruction();
+    fixture.addEventHistory(1, 60000);
+    await eventLog.getByText("History event 31.", {exact: true}).waitFor();
+    assert.equal((await scrollState(incidentLog)).top, reviewingIncidents.top);
+    assert.equal((await scrollState(eventLog)).top, reviewingEvents.top);
+    assert.deepEqual(await workspaceSizes(page), moreEvents);
+    assert.equal(await alex.getByRole("button", {name: "Hide details for Alex"}).getAttribute("aria-expanded"), "true");
+
+    await eventLog.evaluate(element => { element.scrollTop = element.scrollHeight; });
+    const incidentAnchor = await visibleIncident(incidentLog);
+    fixture.addIncidentHistory(1, "ACTIVE");
+    fixture.addEventHistory(1, 60000);
+    await eventLog.getByText("History event 32.", {exact: true}).waitFor();
+    assert.ok((await scrollState(eventLog)).remaining <= 1);
+    assert.deepEqual(await visibleIncident(incidentLog), incidentAnchor);
+    const fullyVisibleEvents = await eventLog.evaluate(element => {
+        const log = element.getBoundingClientRect();
+        return [...element.children].filter(row => {
+            const bounds = row.getBoundingClientRect();
+            return bounds.top >= log.top && bounds.bottom <= log.bottom;
+        }).length;
+    });
+    assert.ok(fullyVisibleEvents >= 3);
+
+    await columns.press("Home");
+    await expectSplitterLimit(page, "#dispatch-split-columns", "min");
+    assert.ok((await workspaceSizes(page)).map >= 348);
+    await page.getByRole("button", {name: "Pause", exact: true}).click();
+    await expectText(page, "#shift-status", "Paused");
+    await expectControlsColumn(page);
+    await expectTabOrder(page, ["#shift-reset", "#shift-reoptimize", "#shift-end"]);
+    await columns.press("End");
+    await expectSplitterLimit(page, "#dispatch-split-columns", "max");
+    assert.ok((await workspaceSizes(page)).sidebar >= 310);
+    await expectControlsColumn(page);
+    await expectTabOrder(page, ["#shift-reset", "#shift-reoptimize", "#shift-end"]);
+    await page.getByRole("button", {name: "Resume", exact: true}).click();
+    await expectText(page, "#shift-status", "Running");
+    await columns.press("ArrowLeft");
+    assert.ok((await workspaceSizes(page)).sidebar > 310);
+    await drivers.press("Home");
+    await expectSplitterLimit(page, "#dispatch-split-drivers", "min");
+    assert.ok((await workspaceSizes(page)).drivers >= 112);
+    await drivers.press("ArrowDown");
+    assert.ok((await workspaceSizes(page)).drivers > 112);
+    await incidents.press("Home");
+    assert.ok((await workspaceSizes(page)).incidents >= 168);
+    await incidents.press("End");
+    assert.ok((await workspaceSizes(page)).events >= 128);
+    await expectMapViewport(page, viewport);
+
+    const preferred = await workspaceSizes(page);
+    for (const width of [520, 375]) {
+        await page.setViewportSize({width, height: 760});
+        assert.equal(await columns.isVisible(), false);
+        assert.equal(await drivers.isVisible(), true);
+        assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+        const {controlsBox, mapBox} = await expectControlsColumn(page);
+        const sidebarBox = await page.locator("#dispatch-sidebar").boundingBox();
+        const cardGap = mapBox.y - (controlsBox.y + controlsBox.height);
+        assert.ok(cardGap >= 0 && cardGap <= 24);
+        assert.ok(Math.abs(mapBox.width - sidebarBox.width) <= 1 && sidebarBox.y >= mapBox.y + mapBox.height);
+        await expectMapViewport(page, viewport);
+    }
+    await page.setViewportSize({width: 1220, height: 780});
+    assert.deepEqual(await workspaceSizes(page), preferred);
+
+    await page.reload();
+    await expectText(page, "#shift-status", "No plan");
+    assert.deepEqual(await workspaceSizes(page), preferred);
+    await page.getByRole("button", {name: "Reset layout"}).click();
+    assert.deepEqual(await workspaceSizes(page), defaults);
+    await page.reload();
+    await expectText(page, "#shift-status", "No plan");
+    assert.deepEqual(await workspaceSizes(page), defaults);
+    assert.deepEqual(errors, []);
+});
+
+test("Dispatch keeps a bounded final map and exposes summary and history for both shift outcomes", {timeout: 45000}, async context => {
+    const fixture = dispatchFixture();
+    const {page, errors} = await openDispatch(context, fixture);
+    const columns = page.locator("#dispatch-split-columns");
+    const summary = page.locator("#shift-summary");
+    const eventLog = page.locator("#dispatch-events");
+    const incidentLog = page.locator("#dispatch-incidents");
+    await dragDivider(page, "#dispatch-split-columns", -90, 0);
+    await dragDivider(page, "#dispatch-split-drivers", 0, -25);
+    const preferred = await workspaceSizes(page);
+    let completeHeight;
+
+    for (const incomplete of [false, true]) {
+        await page.getByRole("button", {name: "Start", exact: true}).click();
+        await expectText(page, "#shift-status", "Running");
+        const viewport = await zoomIn(page);
+        const eventCount = incomplete ? 120 : 8;
+        const incidentCount = incomplete ? 29 : 5;
+        fixture.addIncidentHistory(incidentCount - Number(incomplete));
+        if (incomplete) {
+            fixture.addEventHistory(eventCount);
+            fixture.breakDown();
+            await expectText(page, "#shift-status", "Intervention required");
+            const firstIncident = incidentLog.locator("li").first();
+            assert.match(await firstIncident.innerText(), /Vehicle breakdown.*Requires intervention/s);
+            await firstIncident.getByRole("button", {name: "Recover work"}).waitFor();
+            page.once("dialog", dialog => dialog.accept());
+            await page.getByRole("button", {name: "End shift"}).click();
+        } else {
+            fixture.addEventHistory(eventCount);
+            fixture.finish();
+        }
+        await expectText(page, "#shift-status", incomplete ? "Incomplete" : "Completed");
+        await expectText(page, "#summary-outcome", incomplete ? "Incomplete" : "Complete");
+        assert.equal(await page.locator('#dispatch[data-layout="report"]').count(), 1);
+        assert.equal(await columns.isVisible(), false);
+        assert.equal(await page.getByRole("button", {name: "Reset layout"}).isVisible(), false);
+        assert.equal(await page.locator("#dispatch-split-map").isVisible(), false);
+        assert.equal(await summary.isVisible(), true);
+        await page.evaluate(() => window.scrollTo(0, 0));
+        const [summaryBox, {controlsBox}] = await Promise.all([summary.boundingBox(), expectControlsColumn(page)]);
+        const mapBox = await page.locator("#route-map").boundingBox();
+        assert.ok(controlsBox.y + controlsBox.height <= summaryBox.y);
+        assert.ok(summaryBox.y < 380 && summaryBox.y + summaryBox.height <= mapBox.y);
+        assert.ok(mapBox.height >= 250 && mapBox.height <= 450);
+        if (incomplete) assert.equal(mapBox.height, completeHeight);
+        else completeHeight = mapBox.height;
+        await expectMapViewport(page, viewport);
+        assert.equal(await page.locator(".dispatch-shift-marker").count(), 2);
+        assert.equal(await page.locator(incomplete ? ".dispatch-completed-route" : ".driver-route").count(), incomplete ? 1 : 2);
+        await page.locator('.map-stop-marker[title^="Alex ·"]').waitFor();
+
+        const totals = await summary.locator("dd").evaluateAll(elements =>
+            Object.fromEntries(elements.map(element => [element.id, element.textContent])));
+        assert.deepEqual(totals, {
+            "summary-deliveries": incomplete ? "0 / 1" : "1 / 1", "summary-undelivered": incomplete ? "1" : "0",
+            "summary-planned": "00:05:00", "summary-elapsed": incomplete ? "00:10:50" : "00:05:00",
+            "summary-difference": incomplete ? "—" : "On plan", "summary-distance": "0.5 mi",
+            "summary-driving": "00:02:00", "summary-service": "00:03:00", "summary-actual-distance": incomplete ? "0.1 mi" : "0.5 mi",
+            "summary-actual-driving": "00:02:30", "summary-actual-service": "00:03:00", "summary-unassigned": "0",
+            "summary-incidents": String(incidentCount), "summary-delay": "0", "summary-interventions": "0", "summary-optimizations": "0",
+            "summary-unique-recovered": "0", "summary-unique-reassigned": "0", "summary-reassignments": "0"
+        });
+        assert.match(await page.locator("#summary-returns").innerText(),
+            incomplete ? /0 drivers returned.*1 unavailable \(Alex\).*Fleet recovery incomplete/ : /1 driver returned \(Alex\).*Fleet recovery complete/);
+        assert.match(await page.locator("#summary-incident-breakdown").innerText(), /Traffic congestion × /);
+        assert.equal(await incidentLog.locator("li").count(), incidentCount);
+        assert.equal(await eventLog.locator("li").count(), eventCount + (incomplete ? 2 : 3));
+        const times = await eventLog.locator("time").allTextContents();
+        assert.deepEqual(times, [...times].sort());
+        assert.equal((await scrollState(eventLog)).overflow, 0);
+        assert.equal((await scrollState(incidentLog)).overflow, 0);
+        await eventLog.locator("li").last().scrollIntoViewIfNeeded();
+        assert.ok(await page.evaluate(() => scrollY > 0));
+        const lastEvent = await eventLog.locator("li").last().boundingBox();
+        assert.ok(lastEvent.y >= 0 && lastEvent.y + lastEvent.height <= 780);
+
+        if (incomplete) {
+            await page.setViewportSize({width: 520, height: 760});
+            assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+            await expectControlsColumn(page);
+            assert.ok((await page.locator("#route-map").boundingBox()).height <= 440);
+            assert.equal(await summary.isVisible(), true);
+            await page.setViewportSize({width: 1220, height: 780});
+        }
+
+        const fitMap = page.getByRole("button", {name: "Fit map"});
+        await fitMap.click();
+        assert.ok((await mapViewport(page)).zoom < viewport.zoom);
+        page.once("dialog", dialog => dialog.accept());
+        await page.getByRole("button", {name: "Reset", exact: true}).click();
+        await expectText(page, "#shift-status", "Ready");
+        assert.equal(await summary.isVisible(), false);
+        assert.equal(await columns.isVisible(), true);
+        assert.deepEqual(await workspaceSizes(page), preferred);
+    }
+    assert.deepEqual(errors, []);
+});
+
 test("Planner and Dispatch workspaces render and a simulated shift preserves the map viewport", {timeout: 20000}, async context => {
     const fixture = dispatchFixture();
     const {page, errors} = await openDispatch(context, fixture);
@@ -333,6 +795,7 @@ test("Planner and Dispatch workspaces render and a simulated shift preserves the
     await expectText(page, "#incident-preset-help", "No disruptions (0×).");
     assert.equal(await page.locator(".driver-route").count(), 2);
     assert.equal(await page.locator(".dispatch-shift-marker").count(), 2);
+    await page.getByRole("button", {name: "Show details for Sam"}).click();
     assert.match(await page.locator("#dispatch-driver-list").innerText(), /No deliveries assigned/);
 
     const marker = page.locator(".dispatch-shift-marker[title=Alex]");
@@ -404,6 +867,7 @@ test("Dispatch reports disruptions without repeating notifications and explains 
     assert.match(await closure.innerText(), /Active/);
     const driver = page.locator(".dispatch-driver-card").filter({hasText: "Alex"});
     assert.equal(await driver.getAttribute("data-state"), "immobilized");
+    await driver.getByRole("button", {name: "Show details for Alex"}).click();
     assert.match(await driver.innerText(), /ETA 00:15:00/);
     const marker = page.locator(".dispatch-shift-marker[title=Alex] .map-pin");
     assert.equal(await marker.getAttribute("data-state"), "immobilized");
@@ -461,6 +925,7 @@ test("Dispatch previews, cancels, and confirms assignments while preserving the 
     fixture.move();
     await expectText(page, "#shift-clock", "00:00:30");
     const alex = page.locator(".dispatch-driver-card").filter({hasText: "Alex"});
+    await alex.getByRole("button", {name: "Show details for Alex"}).click();
     await alex.getByRole("button", {name: "Manage assignments for Alex"}).click();
     const modal = page.getByRole("dialog", {name: "Manage assignments"});
     await modal.waitFor();
@@ -584,7 +1049,7 @@ test("Dispatch previews breakdown recovery on the map, handles stale approval, a
         await page.getByRole("button", {name: "Zoom in"}).click();
         await page.waitForFunction(() => !document.querySelector(".leaflet-zoom-anim"));
         const marker = page.locator(".dispatch-shift-marker[title=Alex]");
-        const markerPosition = await marker.evaluate(element => element.style.transform);
+        let markerPosition = await marker.evaluate(element => element.style.transform);
         await page.locator("#shift-recover").click();
         const dialog = page.getByRole("dialog", {name: "Reoptimize routes"});
         assert.equal(await dialog.getByLabel("Optimization mode").inputValue(), "RECOVER_OUTSTANDING");
@@ -602,6 +1067,18 @@ test("Dispatch previews breakdown recovery on the map, handles stale approval, a
         assert.equal(await page.locator(".dispatch-proposed-route").count(), 2);
         assert.equal(await page.locator('.map-stop-marker[title="Sam · Stop 1 · Library"]').count(), 0);
         assert.equal(await marker.evaluate(element => element.style.transform), markerPosition);
+        const previewViewport = await mapViewport(page);
+        const previewSizes = await workspaceSizes(page);
+        await dragDivider(page, "#dispatch-split-columns", -65, 0);
+        await dragDivider(page, "#dispatch-split-incidents", 0, -20);
+        const resizedPreview = await workspaceSizes(page);
+        assert.ok(resizedPreview.map < previewSizes.map - 50 && resizedPreview.events > previewSizes.events + 10,
+            `Preview panes resized from ${JSON.stringify(previewSizes)} to ${JSON.stringify(resizedPreview)}`);
+        await expectMapViewport(page, previewViewport);
+        assert.equal(await page.locator(".dispatch-proposed-route").count(), 2);
+        assert.equal(await page.locator(".dispatch-completed-route").count(), 1);
+        await page.locator('.map-stop-marker[title="Alex · Stop 1 · Library"]').waitFor();
+        markerPosition = await marker.evaluate(element => element.style.transform);
         await page.getByRole("button", {name: "Back to recommendation"}).click();
         assert.equal(await page.locator(".dispatch-proposed-route").count(), 0);
         await dialog.getByRole("button", {name: "Inspect on map"}).click();

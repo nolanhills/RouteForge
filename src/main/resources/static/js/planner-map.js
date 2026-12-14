@@ -4,7 +4,7 @@ const INITIAL_VIEW = [40.3267, -78.9220];
 const INITIAL_ZOOM = 12;
 
 export class PlannerMap {
-    constructor(element, {onStop, onDriver, onUnavailable}) {
+    constructor(element, {onStop, onDriver, onUnavailable, trackResize = true}) {
         this.onStop = onStop;
         this.onDriver = onDriver;
         this.onUnavailable = onUnavailable;
@@ -16,7 +16,7 @@ export class PlannerMap {
             return;
         }
         this.leaflet = leaflet;
-        this.map = leaflet.map(element, {zoomControl: false});
+        this.map = leaflet.map(element, {zoomControl: false, trackResize});
         this.reset();
         this.map.on("movestart", () => { this.viewRevision++; });
         this.map.attributionControl.setPrefix(false);
@@ -35,7 +35,7 @@ export class PlannerMap {
         });
         tiles.addTo(this.map);
         this.layers = leaflet.layerGroup().addTo(this.map);
-        new ResizeObserver(() => this.map.invalidateSize()).observe(element);
+        if (trackResize) new ResizeObserver(() => this.map.invalidateSize()).observe(element);
     }
 
     get ready() {

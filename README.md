@@ -209,6 +209,15 @@ Launch with a working routing provider and `--routeforge.dispatch.development-in
 6. **Unrecoverable shift.** Force sickness for all drivers in a plan where every driver has work. Verify the recovery preview reports unserviceable work without offering approval. End the shift and check that both the undelivered work and incomplete fleet outcome are reported.
 7. **Report and saved plan.** Finish an improved shift and review the chronological approval details, manual and optimization counts, unique deliveries recovered, and separate delivery and fleet outcomes. Check that coverage changes do not show time savings. Compare the original estimates with actual elapsed time, driving, service, distance and incident delay. Reopen the original plan in Planner and verify the assignments, metrics and saved `updatedAt` still match.
 
+### Manual Phase 6.1 acceptance in Brave
+
+Open [Dispatch](http://127.0.0.1:8080/dispatch) in Brave and load an optimized plan with at least two assigned drivers. Use the Phase 5.3 setup for forced incidents and recovery previews.
+
+1. Drag the map/sidebar divider and both sidebar dividers. Check that each panel retains usable space and scrolls independently. Tab to each divider, use the arrow keys and `Home` / `End`, then reload Dispatch and check that your sizes persist. Select **Reset layout** and verify that the defaults return. Narrow the browser until the map and sidebar stack, then widen it and check your desktop sizes again.
+2. Start a shift and resize while the clock advances. Check that the map stays at its current center and zoom, then use **Fit map**. Expand one driver card and verify that the other cards stay compact. Check that actionable incidents appear first and that acknowledgments and assignment actions are available. Scroll back in the Event Log and confirm new entries leave your position alone. Scroll to the latest entry and confirm the log follows subsequent events.
+3. Generate an improving recovery recommendation and select **Inspect on map**. Resize the workspace and check that the dashed routes and current viewport persist. Approve, resume, and verify the completed report puts the Shift Summary above a bounded map. Scroll through the full incident and event histories, and compare the planned and actual metrics, incident delay, approval details, recovered deliveries, and fleet outcome. Reset the simulation and verify that your workspace sizes return.
+4. Finish an incident-free shift and check that both deliveries and fleet recovery are complete. Reset, force a driver with deliveries to become unavailable, and end the shift with work outstanding. Verify that the summary reports incomplete deliveries and the fleet recovery outcome, with the final map, drivers, and full histories available.
+
 ## Dispatch intervention API
 
 The following paths are relative to `/api/dispatch/simulations/{simulationId}`. Use the operational `revision` from the latest snapshot after pausing. A shift waiting for intervention is already frozen.

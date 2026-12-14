@@ -7,13 +7,15 @@ export class DispatchMap {
         this.base = new PlannerMap(element, {
             onDriver: driverId => this.locate(driverId),
             onStop: () => {},
-            onUnavailable
+            onUnavailable,
+            trackResize: false
         });
         this.markers = new Map();
         if (this.base.ready) {
             this.layers = this.base.leaflet.layerGroup().addTo(this.base.map);
             this.previewLayers = this.base.leaflet.layerGroup().addTo(this.base.map);
             this.base.map.createPane("dispatch-preview").classList.add("dispatch-preview-pane");
+            observeMapSize(element, this.base.map);
         }
     }
 
@@ -156,4 +158,41 @@ export class DispatchMap {
 
 function point(location) {
     return [location.latitude, location.longitude];
+}
+
+function observeMapSize(element, map) {
+    let frame;
+    const observer = new ResizeObserver(() => {
+        frame ??= requestAnimationFrame(() => {
+            frame = undefined;
+            const {clientWidth, clientHeight} = element;
+            const {x, y} = map.getSize();
+            if (clientWidth && clientHeight && (clientWidth !== x || clientHeight !== y)) {
+                // Leaflet offsets its map pane by the change in pixel center without refitting routes.
+                map.invalidateSize({animate: false, pan: true, debounceMoveend: true});
+            }
+        });
+    });
+    function pause() {
+        observer.disconnect();
+        if (frame !== undefined) cancelAnimationFrame(frame);
+        frame = undefined;
+    }
+    function restore(event) {
+        if (event.persisted) observer.observe(element);
+    }
+    function hide(event) {
+        if (event.persisted) pause();
+        else dispose();
+    }
+    function dispose() {
+        pause();
+        window.removeEventListener("pagehide", hide);
+        window.removeEventListener("pageshow", restore);
+        map.off("unload", dispose);
+    }
+    observer.observe(element);
+    window.addEventListener("pagehide", hide);
+    window.addEventListener("pageshow", restore);
+    map.on("unload", dispose);
 }
