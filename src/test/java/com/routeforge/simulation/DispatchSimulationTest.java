@@ -96,12 +96,12 @@ class DispatchSimulationTest {
         assertEquals(1, simulation.snapshot().completedStops());
 
         simulation.reset();
-        assertEquals(ready, simulation.snapshot());
+        assertSameStateAtNewRevision(ready, simulation.snapshot());
         simulation.start();
         simulation.advance(Long.MAX_VALUE);
         assertEquals(Status.COMPLETED, simulation.snapshot().status());
         simulation.reset();
-        assertEquals(ready, simulation.snapshot());
+        assertSameStateAtNewRevision(ready, simulation.snapshot());
     }
 
     @Test
@@ -304,7 +304,18 @@ class DispatchSimulationTest {
 
     private static Summary cleanSummary(long elapsed, int stops, long drive, long distance, int returns, int drivers) {
         return new Summary(elapsed, stops, stops, drive, stops * 180_000L, distance, returns, drivers,
-                elapsed, 0, 0, 0, Map.of(), 0, 0L, Preset.INCIDENT_FREE, "0", Outcome.COMPLETE, null);
+                elapsed, 0, 0, 0, Map.of(), 0, 0L, Preset.INCIDENT_FREE, "0", Outcome.COMPLETE, null,
+                distance, 0, 0, 0, 0, 0, Outcome.COMPLETE, Outcome.COMPLETE, Preset.INCIDENT_FREE.config(), null);
+    }
+
+    static void assertSameStateAtNewRevision(Snapshot previous, Snapshot current) {
+        assertTrue(current.revision() > previous.revision());
+        assertEquals(new Snapshot(previous.status(), previous.elapsedMillis(), previous.speed(), previous.drivers(),
+                previous.completedStops(), previous.totalStops(), previous.events(), previous.summary(),
+                previous.preset(), previous.seed(), previous.incidents(), previous.activeIncidents(),
+                previous.resolvedIncidents(), previous.developmentIncidentsEnabled(), previous.forcedIncident(),
+                previous.forcedIncidentDriverId(), current.revision(), previous.deliveries(), previous.recoveryPossible()),
+                current);
     }
 
     private static Driver firstDriver(DispatchSimulation simulation) {

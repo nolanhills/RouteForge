@@ -52,9 +52,10 @@ Driving costs are road-network estimates. Fleet distance and driving time sum th
 2. Choose an **Incident preset** before starting. **Realistic** is the default (1× base probabilities). **Incident-free** disables disruptions (0×). **Challenging** doubles their probabilities (2×), and **Stress test** quadruples them (4×). Probabilities are capped at 100%.
 3. Dispatch displays a generated **Active seed**. To replay a known shift on the same route snapshot, paste its seed into **Seed override** and select **Apply** or **Start**. **New seed** generates a different seed. Once the shift starts, the settings are locked until Reset.
 4. Choose **Start**. The virtual clock starts at `00:00:00`. Choose 1×, 5×, 10×, 30×, or 60× to control elapsed simulation time. Pause freezes the clock and drivers, and Resume continues from the same point. Reset restores the loaded assignments, clears progress and incidents, and sets the speed to 1×. It retains the incident settings and seed for replay.
-5. Use the map, driver cards, incident center, and event log to follow the shift. Each delivery completes after exactly three simulated minutes of service. The summary appears when all available drivers have returned. If a driver is unavailable, Dispatch ends the shift as **Incomplete** and shows any undelivered assignments on the driver card.
+5. Use the map, driver cards, incident center, and event log to follow the shift. Each delivery completes after exactly three simulated minutes of service. Open **Manage assignments** on a driver or the unassigned queue to pause the shift, choose an action, and preview its estimated effect. After confirming or canceling, use **Resume** to continue.
+6. When the remaining work needs an operator decision, Dispatch pauses in **Intervention required**. Recover by assigning the outstanding deliveries to eligible drivers, or use **End shift** to retain the current results. The final summary reports delivery completion and fleet recovery separately.
 
-Java runs the simulation from an immutable copy of the proposed assignments and applies elapsed time when the browser requests state. Each run shares one virtual clock across all drivers and uses a deterministic event order. The browser renders Java's positions on Leaflet and preserves the map view during state updates. A tab can hold its own run. Runs are kept in memory, released when leaving Dispatch, and expire after 30 minutes without requests if cleanup on exit fails.
+Java keeps an immutable copy of the proposed assignments and an independent operational assignment for each delivery. It advances one virtual clock across all drivers when the browser requests state. The browser renders Java's positions on Leaflet and preserves the map view during state updates. A tab can hold its own run. Runs are kept in memory, released when leaving Dispatch, and expire after 30 minutes without requests if cleanup on exit fails.
 
 Dispatch uses the routing provider at load time to prepare road geometry. The saved plan stores aggregate travel estimates for each driver. When the original per-leg matrix costs are available in memory, Dispatch can use them. Otherwise it apportions those saved totals according to the directions provider's leg estimates. This preserves the planned driving and distance totals while estimating when each driver reaches intermediate stops. No routing requests are made as the clock advances. All displayed movement, service, and shift outcomes are simulated.
 
@@ -74,6 +75,16 @@ Each positive-duration travel leg, including the depot return, has one congestio
 
 `IncidentConfig` defines and validates the individual probabilities and inclusive duration ranges. The Dispatch interface offers preset selection, and Java callers can supply individual rules. The summary preserves the planned metrics and reports actual elapsed shift time separately from cumulative temporary delay in driver-minutes. Concurrent delays contribute to the cumulative total for each affected driver. A shift with an unavailable driver may end before the planned finish, so a completion difference is only shown for a complete shift.
 
+### Phase 5.2 assignment and incident rules
+
+The dispatcher reviews the outstanding stops and explicitly chooses the action and receiver. A receiving driver's existing stop order stays in place, including service already underway. The selected stops follow that work in selection order, before the return to the depot. A reviewed preview uses road costs for the proposed remaining legs and keeps those legs for confirmation. A changed operation requires a new preview. The clock stays paused after confirmation or cancellation. Completed deliveries keep the ID of the driver who performed them. A driver who has finished a route can receive more work and leave the depot again.
+
+Route changes preserve the traveled section of any replaced leg and start the next section from the vehicle's current point or the location where service is underway. Active traffic and immobilization carry into the revised route. Acknowledgment marks an incident as read while its operational consequences continue. Removing an actively disrupted driver records the incident as **Interrupted** and counts the delay incurred up to removal. The incident history records the operational impact ending at removal. Road closures simulate a temporary obstruction. Routing requests use the normal road network.
+
+The shift retains the original sickness, flat tire, and breakdown draws for drivers with a starting assignment. Initially idle drivers skip these driver-level draws and can receive per-leg traffic and closure incidents when dispatched. A pending flat tire or breakdown keeps its remaining nominal driving-time offset when the remaining route changes. If the new route ends before that offset, the remainder is carried forward to a later dispatch during the same shift. Untouched travel edges keep their scheduled events. Removed edges lose their queued congestion or closure, and each newly created eligible edge samples those incidents from the shift seed, driver ID, origin coordinates, and destination ID. A replacement first leg that already carries an active disruption keeps that incident. Scheduled incidents stay private until they occur. Preview requests, cancellations, and polling do not affect these draws.
+
+ETAs include currently known delays and service time. A fleet estimate is unavailable while any delivery lacks an eligible driver. The routing provider can snap road geometry to nearby roads. The simulation joins rerouted geometry to the live vehicle position and rejects routes whose provider waypoints are outside the supported snapping tolerance. Actual distance uses the route provider's leg distances, prorated along the traveled fraction of partial legs. The final summary compares those results with the saved plan and shows elapsed time differences when deliveries and fleet recovery both complete. It counts concurrent incident delays in driver-minutes and keeps the delivery and fleet outcomes separate.
+
 ### Manual Phase 4 verification
 
 1. In Planner, create **Pittsburgh lunch deliveries** with one driver. Search for **Whole Foods Market, East Liberty, Pittsburgh** as the depot. Add **Bakery Square, Pittsburgh**, **Carnegie Library of Pittsburgh, East Liberty**, and **The Frick Pittsburgh** as stops. Confirm each intended location, optimize, and record the proposed stop order, distance, and latest finish.
@@ -90,7 +101,7 @@ Each positive-duration travel leg, including the depot return, has one congestio
 3. Reset, choose **Stress test**, and use a plan with at least eight stops to make multiple disruptions likely. Start at 5× or 10× to observe incident notifications, card and marker changes, incident counts, and recovery ETAs. If the run has fewer than two incidents, reset and select **New seed** before starting. Record the seed and the incident types, drivers, occurrence times, and final summary.
 4. Reset and replay the same loaded plan with that preset and seed. Run at a different speed, pause during travel or a delay, then resume. Compare incident occurrence times, delivery outcomes, and elapsed shift time with the previous run. The incident schedule and summary should match.
 5. For guaranteed individual incidents, restart the app with the development switch below, reload the plan in Brave, and set **Seed override** to `571`. **Force incident (development)** applies the chosen type to every eligible driver or leg. Select **Traffic congestion**, then start and verify that drivers move continuously, ETAs increase, and service still takes three simulated minutes. Reset and repeat with **Road closure** and **Flat tire** separately. Verify that affected markers hold position until the recovery time and then move again. Each incident should have one notification and matching occurrence and recovery entries in the log.
-6. Reset and force **Driver called in sick**. Verify immediate unavailability at the depot, no ETA or depot-return event for affected drivers, and an **Incomplete** summary showing their undelivered assignments. Reset and force **Vehicle breakdown**. Verify that affected drivers stop on a travel leg, keep any completed deliveries, and never appear in the depot return count. A breakdown on a return leg can leave zero undelivered stops and still produce an incomplete shift.
+6. Reset and force **Driver called in sick**. Verify immediate unavailability at the depot, with no ETA or depot-return event for affected drivers. End the shift to see the incomplete delivery outcome. Reset and force **Vehicle breakdown**. Verify that affected drivers stop on a travel leg, keep any completed deliveries, and never appear in the depot return count. A breakdown on a return leg can leave zero undelivered stops and an incomplete fleet recovery outcome.
 7. Reopen the original plan in Planner and compare its assignments, travel metrics, latest finish, and save timestamp with the original values.
 
 To enable the development selector, add the following argument to the normal Java launch command. In IntelliJ, use **Program arguments** for the same switch. The switch defaults to false.
@@ -98,6 +109,96 @@ To enable the development selector, add the following argument to the normal Jav
 ```powershell
 & "$env:JAVA_HOME\bin\java.exe" -jar target/routeforge-0.0.1-SNAPSHOT.jar --routeforge.dispatch.development-incidents=true
 ```
+
+### Manual Phase 5.2 acceptance in Brave
+
+1. Launch with a working routing provider and the development switch above. Open [Dispatch](http://127.0.0.1:8080/dispatch) in Brave. Prepare and optimize a plan with three drivers and a mix of nearby and farther stops. Use enough stops for multiple drivers to have an assigned route and for at least one driver to have several stops. Record the saved assignments, planned fleet finish, driving distance, and the saved plan's `updatedAt` from `GET /api/plans/{id}` in Brave's Network panel. Reset and reconfigure incident settings between scenarios. Use **Incident-free** as the base preset when forcing an incident for a single **Affected driver**, and use 1× or 5× while positioning vehicles for an intervention.
+2. For each confirmed change, check the clock, map center and zoom, driver positions, assignment details, and event log. The preview shows the current and revised workload and finish estimates, driving distance and duration deltas, and a revised fleet estimate. Wait several wall-clock seconds while reviewing the preview and after closing it. Virtual time should stay frozen until you select **Resume**. Keep the same loaded plan and record the seed when replaying a scenario.
+
+#### A. Sick driver and manual redistribution
+
+1. Force **Driver called in sick** for a driver with several deliveries and start. Verify the driver's marker remains at the depot, with no departure or estimated finish. Acknowledge the incident and verify its status still indicates unavailability, with a separate acknowledgment in incident history and the event log.
+2. Open the affected assignments from the incident center. Select one outstanding stop and choose an available driver. Preview and confirm. Transfer the remaining stops to a second available driver using **Select all**, then preview and confirm. Check that existing receiver work keeps its order and that selected deliveries appear before the depot return in the order shown in the preview.
+3. Resume and complete the shift. Each moved stop should have exactly one delivery completion, owned by its final driver. The summary should report all deliveries completed and the sick driver unavailable, with no return event for that driver.
+
+#### B. Vehicle breakdown after delivery service
+
+1. Force **Vehicle breakdown** for a driver with a short first leg and longer later legs. Start with seed `571`. If the breakdown precedes all service or falls on the depot return, reset and use **New seed** until it follows a `DELIVERY_COMPLETED` event and the driver still has outstanding deliveries. Record that seed. Choose a second driver who is moving when you pause. If the receiver is servicing a stop, wait for that service to finish before pausing to check the moving-route case.
+2. Record the broken vehicle's position and the receiving vehicle's position. Preview and confirm a transfer of the outstanding work. Verify completed deliveries stay attributed to the broken-down driver, the receiving path continues from the vehicle's frozen position, and the broken vehicle stays at the same point after Resume. If the receiver is on a depot return, its revised path should divert from that point into the newly assigned work.
+3. Finish the shift. Verify the final result shows the completed deliveries, the actual traveled distance including the partial breakdown leg, and the broken-down vehicle as unavailable with no depot return.
+
+#### C. Temporary disruption and active service
+
+1. Force **Flat tire**. While the incident is active, acknowledge it, then transfer some of the stopped driver's outstanding work. Verify the incident's expected recovery time and vehicle position survive confirmation. Resume and verify it resolves at that time. Repeat with **Road closure** if desired. The road closure is a simulated temporary stop.
+2. Repeat a transfer into a driver who is actively servicing a delivery. Verify the stop currently in service is protected and that the receiver completes it at its original service completion time before starting the revised remainder. Verify the assignments manager also prevents moving that stop away or removing its driver during service.
+
+#### D. Incident-free workload balancing and queue
+
+1. Select **Incident-free**, start, and open a moving driver's assignments. Move two outstanding deliveries to an available driver using an order you can identify. Check the proposed workload and ETA changes before confirming. Verify ownership and marker color, the resulting geometry, the driver markers, and the map viewport after confirmation. The other routes should keep their existing geometry.
+2. Unassign a delivery and confirm it appears in the queue with a distinct map marker and still counts as unfinished. Assign it from the queue and confirm the empty queue collapses. For a returned driver, verify that assigning work produces a redispatch event and a new route from the depot.
+3. Once the first driver's active service has ended, remove them from service. Verify the confirmation describes where their outstanding work goes, those deliveries enter the queue, and the card shows the removal. Recover the queued work and finish. Compare the original and actual metrics, reassignment operations, and unique reassigned deliveries in the summary. A delivery transferred repeatedly counts once in the unique total.
+
+#### E. Intervention-required recovery and termination
+
+1. Force sickness for one assigned driver, then allow the healthy drivers to finish their original routes. Check **Intervention required**, the frozen clock, and outstanding counts. Assign the sick driver's remaining work to a returned driver and confirm. Check the shift becomes ready to resume, with the same clock, incident history, and earlier deliveries and returns still present. Resume and verify the later completion and new depot return.
+2. Load a plan in which all drivers have deliveries. Force sickness for all eligible drivers and start. Verify the status explains that the current fleet has no eligible receiver. End the shift and confirm that the summary still includes those outstanding deliveries, their original owners, and the unavailable fleet.
+
+#### F. Invalid, canceled, stale, and failed previews
+
+1. Try to select a completed stop and a stop in service, use the source driver as receiver, or select a permanently unavailable receiver. Check the interface excludes invalid choices. For server checks, open Brave DevTools **Network**, copy an intervention preview request as `fetch`, and resubmit it to the local app with invalid delivery IDs, duplicate IDs, or an incompatible receiver. Check the error and verify the existing assignments, driver positions, and event log are intact.
+2. Generate a valid preview and cancel it. Compare ownership, geometry, and the event log with the pre-preview state. Commit a valid preview, then resend the same confirm request from DevTools. Check for HTTP `409` and one set of intervention events. To check stale revisions independently, generate another preview, copy its ID and revision from the response, and make a different valid change from the paused workspace. Send the old `{previewId, revision}` to `POST /api/dispatch/simulations/{id}/interventions/confirm`. Verify HTTP `409` and that only the newer change took effect.
+3. For a server-side routing error, launch the app with a controllable local routing proxy as described below. Load a road-routed plan, start, and pause while a driver is visibly mid-leg. Switch the proxy to failure mode, then preview moving that driver's en-route delivery so the revised route needs an uncached origin–destination pair. Check the routing error, the disabled confirmation, and unchanged assignments, clock, and map. Restore the proxy and retry the preview. The clock should remain paused until you resume it.
+
+To exercise the server's routing error with the live routing provider, run this temporary proxy from a separate PowerShell terminal. It forwards requests to the configured production provider while accepting toggle requests only on loopback.
+
+```powershell
+@'
+const http = require('node:http');
+const https = require('node:https');
+let failing = false;
+http.createServer((request, response) => {
+    if (request.url === '/__fail' || request.url === '/__restore') {
+        failing = request.url === '/__fail';
+        response.writeHead(204).end();
+        return;
+    }
+    if (failing) {
+        response.writeHead(503).end('Acceptance test routing error');
+        return;
+    }
+    const headers = {...request.headers, host: 'api.heigit.org'};
+    const upstream = https.request({hostname: 'api.heigit.org', path: request.url, method: request.method, headers}, result => {
+        response.writeHead(result.statusCode, result.headers);
+        result.pipe(response);
+    });
+    upstream.on('error', error => {
+        if (response.headersSent) response.destroy(error);
+        else response.writeHead(502).end('Routing provider unreachable');
+    });
+    request.pipe(upstream);
+}).listen(9091, '127.0.0.1');
+'@ | node -
+```
+
+Launch RouteForge from its usual terminal with `--routeforge.ors.base-url=http://127.0.0.1:9091` and your existing routing key. After loading the plan, open `http://127.0.0.1:9091/__fail` in a separate tab to enable the failure. Use `http://127.0.0.1:9091/__restore` to restore routing. After testing, restart RouteForge with its normal provider URL and stop the proxy with Ctrl+C.
+
+#### G. Saved-plan preservation
+
+1. After completing a modified shift, reopen the original plan in Planner. Compare its assignments, stop order, planned driving metrics, fleet finish, and saved timestamp with the values recorded during setup.
+2. Load the plan again in Dispatch. Verify the work matches the original assignments, elapsed time is zero, and the operational history is empty.
+
+## Dispatch intervention API
+
+The following paths are relative to `/api/dispatch/simulations/{simulationId}`. Use the operational `revision` from the latest snapshot after pausing. A shift waiting for intervention is already frozen.
+
+| Method and path | Request and result |
+| --- | --- |
+| `POST /commands` | `PAUSE` freezes a running session. `ACKNOWLEDGE_INCIDENT` takes `incidentId` and `revision`. `END_SHIFT` takes `revision`. `RESUME` continues a paused session. The response is the updated snapshot. |
+| `POST /interventions/preview` | Provide `action`, `revision`, `sourceDriverId`, `receivingDriverId`, and `deliveryIds` as applicable. The response contains the affected deliveries, driver and fleet estimates, warnings, and the preview `id`. |
+| `POST /interventions/confirm` | Provide `previewId` and `revision` to apply the prepared route changes and receive the new snapshot. |
+| `POST /interventions/cancel` | Provide `previewId` and `revision` to discard the prepared change and receive the paused snapshot. |
+
+Use `REASSIGN` with the delivery IDs in transfer order. Use `REASSIGN_ALL` with a source driver and an empty delivery selection to keep source order. Omit `sourceDriverId` when assigning from the queue. Use `UNASSIGN` for selected deliveries, and `REMOVE_DRIVER` with a source driver and no delivery selection. Both actions omit the receiver. Invalid command inputs return `400`. Unavailable or expired sessions return `404`. Stale revisions, consumed or superseded previews, and commands that conflict with the current lifecycle return `409`. Routing provider failures use the provider error response and leave assignments intact.
 
 ## Planner API
 

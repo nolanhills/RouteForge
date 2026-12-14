@@ -2,6 +2,7 @@ package com.routeforge.simulation;
 
 import com.routeforge.provider.GeoPoint;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 
@@ -40,6 +41,30 @@ final class RoadPath {
         double latitude = start.latitude() + segmentFraction * (end.latitude() - start.latitude());
         double longitude = start.longitude() + segmentFraction * longitudeDifference(start, end);
         return new GeoPoint(latitude, Math.IEEEremainder(longitude, 360));
+    }
+
+    List<GeoPoint> traveled(double fraction) {
+        if (fraction <= 0) return List.of();
+        if (fraction >= 1) return points;
+        double distance = cumulativeLengths[cumulativeLengths.length - 1] * fraction;
+        List<GeoPoint> result = new ArrayList<>();
+        for (int i = 0; i < points.size() && cumulativeLengths[i] < distance; i++) {
+            result.add(points.get(i));
+        }
+        result.add(positionAt(fraction));
+        return result.size() < 2 ? List.of() : List.copyOf(result);
+    }
+
+    List<GeoPoint> remaining(double fraction) {
+        if (fraction <= 0) return points;
+        if (fraction >= 1) return List.of();
+        double distance = cumulativeLengths[cumulativeLengths.length - 1] * fraction;
+        List<GeoPoint> result = new ArrayList<>();
+        result.add(positionAt(fraction));
+        for (int i = 1; i < points.size(); i++) {
+            if (cumulativeLengths[i] > distance) result.add(points.get(i));
+        }
+        return result.size() < 2 ? List.of() : List.copyOf(result);
     }
 
     private static double angularDistance(GeoPoint start, GeoPoint end) {

@@ -9,6 +9,7 @@ export const incidentNames = {
 export const incidentStatuses = {
     ACTIVE: "Active",
     RESOLVED: "Resolved",
+    INTERRUPTED: "Ended with driver removal",
     REQUIRES_INTERVENTION: "Requires intervention"
 };
 

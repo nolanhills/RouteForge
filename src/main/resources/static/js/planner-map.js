@@ -68,13 +68,15 @@ export class PlannerMap {
             if (route.coordinates.length < 2) continue;
             const positions = route.coordinates.map(point);
             this.positions.all.push(...positions);
-            this.positions.byDriver.set(route.driverId, [...depotPosition, ...positions]);
+            const driverPositions = this.positions.byDriver.get(route.driverId) || [...depotPosition];
+            this.positions.byDriver.set(route.driverId, [...driverPositions, ...positions]);
             const active = !selectedDriver || selectedDriver === route.driverId;
             this.leaflet.polyline(positions, {
                 color: "#fff", weight: active ? 8 : 6, opacity: active ? .84 : .64, interactive: false
             }).addTo(this.layers);
             this.leaflet.polyline(positions, {
-                className: "driver-route", color: route.color, weight: active ? 4.5 : 3, opacity: active ? .96 : .37
+                className: route.completed ? "driver-route dispatch-completed-route" : "driver-route",
+                color: route.color, weight: active ? 4.5 : 3, opacity: route.completed ? .52 : active ? .96 : .37
             }).addTo(this.layers).on("click", () => this.onDriver(route.driverId));
         }
         for (const stop of stops) {
@@ -87,9 +89,10 @@ export class PlannerMap {
                 driverPositions.push(position);
                 this.positions.byDriver.set(stop.driverId, driverPositions);
             }
-            const marker = this.marker(stop.location, String(stop.number), stop.color, {
+            const marker = this.marker(stop.location, stop.label ?? String(stop.number), stop.color, {
                 selected, muted, depot: false,
-                title: stop.driverName ? stop.driverName + " · Stop " + stop.number + " · " + stop.title : "Stop " + stop.number + " · " + stop.title,
+                title: stop.markerTitle ?? (stop.driverName ? stop.driverName + " · Stop " + stop.number + " · " + stop.title
+                    : "Stop " + stop.number + " · " + stop.title),
                 description: stop.location.address
             });
             this.markers.set(stop.id, marker);

@@ -21,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
+import static com.routeforge.simulation.DispatchSimulationTest.assertSameStateAtNewRevision;
 import static org.junit.jupiter.api.Assertions.*;
 
 class DispatchIncidentTest {
@@ -129,19 +130,20 @@ class DispatchIncidentTest {
         var simulation = run(IncidentConfig.only(Type.SICK_DRIVER),
                 route(4, NORTH, 60_000, 60_000), new Assignment(id(5), "Idle", List.of()));
         simulation.start();
-        var finished = simulation.snapshot();
-        assertEquals(Status.COMPLETED, finished.status());
-        assertEquals(0, finished.elapsedMillis());
+        var blocked = simulation.snapshot();
+        assertEquals(Status.INTERVENTION_REQUIRED, blocked.status());
+        assertEquals(0, blocked.elapsedMillis());
         assertEquals(List.of(EventType.SHIFT_STARTED, EventType.INCIDENT_OCCURRED, EventType.DRIVER_IDLE,
-                EventType.SHIFT_INCOMPLETE), finished.events().stream().map(event -> event.type()).toList());
-        assertEquals(IncidentStatus.REQUIRES_INTERVENTION, finished.incidents().getFirst().status());
-        assertEquals(0, finished.incidents().getFirst().occurredAtMillis());
-        assertNull(finished.incidents().getFirst().recoveryAtMillis());
+                EventType.SHIFT_INTERVENTION_REQUIRED), blocked.events().stream().map(event -> event.type()).toList());
+        assertEquals(IncidentStatus.REQUIRES_INTERVENTION, blocked.incidents().getFirst().status());
+        assertEquals(0, blocked.incidents().getFirst().occurredAtMillis());
+        assertNull(blocked.incidents().getFirst().recoveryAtMillis());
         assertEquals(DriverState.UNAVAILABLE, first(simulation).state());
         assertEquals(DEPOT.position(), first(simulation).position());
         assertEquals(List.of(NORTH.id()), first(simulation).remainingStopIds());
         assertNull(first(simulation).estimatedCompletionMillis());
         assertNull(first(simulation).finishedAtMillis());
+        var finished = finishStranded(simulation);
         assertEquals(0, finished.summary().driversReturned());
         assertEquals(1, finished.summary().undeliveredStops());
         assertEquals(1, finished.summary().unavailableDrivers());
@@ -160,7 +162,7 @@ class DispatchIncidentTest {
         assertEquals(Status.RUNNING, simulation.snapshot().status());
         var stranded = first(simulation).position();
         simulation.advance(Long.MAX_VALUE);
-        var summary = simulation.snapshot().summary();
+        var summary = finishStranded(simulation).summary();
         assertEquals(stranded, first(simulation).position());
         assertEquals(SERVICE, summary.elapsedMillis());
         assertEquals(1, summary.completedStops());
@@ -202,7 +204,7 @@ class DispatchIncidentTest {
         var fast = simulation.snapshot();
         assertEquals(6, fast.summary().incidentCount());
         simulation.reset();
-        assertEquals(original, simulation.snapshot());
+        assertSameStateAtNewRevision(original, simulation.snapshot());
         simulation.start();
         simulation.advance(15_000);
         simulation.pause();
@@ -228,7 +230,7 @@ class DispatchIncidentTest {
         var config = new IncidentConfig(new Rule(1, 100, 100), OFF, new Rule(1, 10, 10), 0, 1);
         var simulation = run(config, route(4, NORTH, 1, 0));
         simulation.start();
-        var summary = simulation.snapshot().summary();
+        var summary = finishStranded(simulation).summary();
         assertEquals(Map.of(Type.TRAFFIC_CONGESTION, 1, Type.VEHICLE_BREAKDOWN, 1), summary.incidentsByType());
         assertEquals(0, summary.incidentDelayMillis());
         assertEquals(0, simulation.snapshot().activeIncidents());
@@ -246,7 +248,7 @@ class DispatchIncidentTest {
         simulation.advance(drivingOffset * 2 - 1);
         assertEquals(DriverState.DELAYED, first(simulation).state());
         simulation.advance(1);
-        var finished = simulation.snapshot();
+        var finished = finishStranded(simulation);
         assertEquals(DriverState.UNAVAILABLE, first(simulation).state());
         assertEquals((double) drivingOffset / 60_000, first(simulation).position().latitude(), 1e-9);
         assertEquals(IncidentStatus.RESOLVED, finished.incidents().getFirst().status());
@@ -274,6 +276,18 @@ class DispatchIncidentTest {
 
     private static DispatchSimulation.Driver first(DispatchSimulation simulation) {
         return simulation.snapshot().drivers().getFirst();
+    }
+
+    private static Snapshot finishStranded(DispatchSimulation simulation) {
+        var blocked = simulation.snapshot();
+        assertEquals(Status.INTERVENTION_REQUIRED, blocked.status());
+        assertNull(blocked.summary());
+        simulation.terminate(blocked.revision());
+        var finished = simulation.snapshot();
+        assertEquals(Status.COMPLETED, finished.status());
+        assertEquals(blocked.elapsedMillis(), finished.elapsedMillis());
+        assertEquals(EventType.SHIFT_TERMINATED, finished.events().getLast().type());
+        return finished;
     }
 
     private static DispatchSimulation run(IncidentConfig config, Assignment... assignments) {

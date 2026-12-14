@@ -22,6 +22,10 @@ export class DispatchMap {
         this.layers.clearLayers();
         this.markers.clear();
         this.base.attribution(attribution);
+        this.scenario = scenario;
+        this.routeKey = null;
+        this.routeRevision = null;
+        this.colors = new Map();
 
         if (!scenario) {
             this.base.render({depot: null, stops: [], routes: []});
@@ -33,6 +37,7 @@ export class DispatchMap {
         const stops = [];
         for (const [index, assignment] of scenario.assignments.entries()) {
             const color = colorOf(index);
+            this.colors.set(assignment.driverId, color);
             for (const [legIndex, leg] of assignment.legs.entries()) {
                 routes.push({driverId: assignment.driverId, color, coordinates: leg.coordinates});
                 if (leg.destination.id === scenario.depot.id) continue;
@@ -62,7 +67,12 @@ export class DispatchMap {
         this.markers.set(driverId, {marker, detail, badge});
     }
 
-    update(drivers, stateLabels) {
+    update(drivers, stateLabels, deliveries, routeRevision) {
+        if (!this.ready) return;
+        if (deliveries && routeRevision !== this.routeRevision) {
+            this.routeRevision = routeRevision;
+            this.updateRoutes(drivers, deliveries);
+        }
         for (const driver of drivers) {
             const entry = this.markers.get(driver.driverId);
             if (!entry) continue;
@@ -77,6 +87,31 @@ export class DispatchMap {
                 entry.marker.getElement()?.setAttribute("aria-label", driver.name + " · " + label);
             }
         }
+    }
+
+    updateRoutes(drivers, deliveries) {
+        const routes = [];
+        const sequence = new Map();
+        for (const driver of drivers) {
+            const {driverId, completedTravel = [], remainingRoute = [], completedStopIds, remainingStopIds} = driver;
+            const color = this.colors.get(driverId);
+            for (const coordinates of completedTravel) routes.push({driverId, color, coordinates, completed: true});
+            for (const coordinates of remainingRoute) routes.push({driverId, color, coordinates});
+            const stops = [...completedStopIds, ...remainingStopIds];
+            stops.forEach((id, index) => sequence.set(id, {name: driver.name, number: index + 1}));
+        }
+        const stops = deliveries.map(({stop, driverId}) => {
+            const assigned = sequence.get(stop.id);
+            return {
+                id: stop.id, driverId, title: stop.name, driverName: assigned?.name, number: assigned?.number,
+                location: {...stop.position, address: ""}, color: this.colors.get(driverId) || "#596679",
+                label: assigned ? undefined : "?", markerTitle: assigned ? undefined : "Unassigned · " + stop.name
+            };
+        });
+        const key = JSON.stringify({routes, stops});
+        if (key === this.routeKey) return;
+        this.routeKey = key;
+        this.base.render({depot: {...this.scenario.depot.position, address: this.scenario.depot.name}, stops, routes});
     }
 
     fit() {

@@ -44,13 +44,21 @@ function dispatchFixture() {
     let seed = "1234";
     let closureStatus = null;
     let breakdown = false;
+    let acknowledgedAtMillis = null;
+    let owner = "alex";
+    let revision = 0;
+    let preview;
+    let nextPreview = 0;
+    let routeFailure = false;
     let loads = 0;
     let reads = 0;
     let closed = 0;
     const commands = [];
+    const interventions = [];
+    const operationalEvents = [];
     const snapshot = () => {
         const finished = status === "COMPLETED";
-        const completedStops = Number(finished && !breakdown);
+        const completedStops = Number(finished && (!breakdown || owner === "sam" && elapsedMillis === 900000));
         const started = status !== "READY";
         const incidents = [];
         if (closureStatus) {
@@ -59,24 +67,37 @@ function dispatchFixture() {
         }
         if (breakdown) {
             incidents.push({id: 2, type: "VEHICLE_BREAKDOWN", driverId: "alex", occurredAtMillis: elapsedMillis,
-                status: "REQUIRES_INTERVENTION", recoveryAtMillis: null});
+                status: "REQUIRES_INTERVENTION", recoveryAtMillis: null, acknowledgedAtMillis});
         }
         const state = breakdown ? "UNAVAILABLE" : finished ? "FINISHED" : closureStatus === "ACTIVE" ? "IMMOBILIZED"
             : started ? "EN_ROUTE" : "READY";
         return {
             status, speed, elapsedMillis, completedStops, totalStops: 1, preset, seed, incidents,
+            revision, recoveryPossible: Boolean(breakdown),
+            deliveries: [{stop: delivery, driverId: owner, state: completedStops ? "COMPLETED"
+                : !owner ? "UNASSIGNED" : started ? "EN_ROUTE" : "ASSIGNED"}],
             activeIncidents: Number(closureStatus === "ACTIVE"), resolvedIncidents: Number(closureStatus === "RESOLVED"),
             developmentIncidentsEnabled: false, forcedIncident: null,
             drivers: [
                 {driverId: "alex", name: "Alex", state, destination: completedStops ? null : delivery,
                     position: (elapsedMillis === 30000 || closureStatus) ? bend : depot.position,
-                    remainingStopIds: completedStops ? [] : [delivery.id],
-                    completedStopIds: completedStops ? [delivery.id] : [],
+                    remainingStopIds: completedStops || owner !== "alex" ? [] : [delivery.id],
+                    completedStopIds: completedStops && owner === "alex" ? [delivery.id] : [],
                     estimatedCompletionMillis: breakdown ? null : closureStatus ? 900000 : 300000,
                     activeIncidentType: breakdown ? "VEHICLE_BREAKDOWN" : closureStatus === "ACTIVE" ? "ROAD_CLOSURE" : null,
-                    finishedAtMillis: completedStops ? 300000 : null},
-                {driverId: "sam", name: "Sam", state: started ? "FINISHED" : "READY", destination: null, position: depot.position,
-                    remainingStopIds: [], completedStopIds: [], estimatedCompletionMillis: 0, finishedAtMillis: started ? 0 : null}
+                    finishedAtMillis: completedStops && owner === "alex" ? 300000 : null,
+                    returnedToDepot: Boolean(completedStops && owner === "alex"),
+                    completedTravel: breakdown ? [[depot.position, bend]] : [],
+                    remainingRoute: breakdown ? [] : assignments[0].legs.map(leg => leg.coordinates)},
+                {driverId: "sam", name: "Sam", state: started ? (owner === "sam" && !finished ? "EN_ROUTE" : "FINISHED") : "READY",
+                    destination: owner === "sam" && !finished ? delivery : null, position: depot.position,
+                    remainingStopIds: owner === "sam" && !finished ? [delivery.id] : [],
+                    completedStopIds: completedStops && owner === "sam" ? [delivery.id] : [],
+                    estimatedCompletionMillis: owner === "sam" ? 900000 : 0,
+                    finishedAtMillis: owner === "sam" ? finished ? 900000 : null : started ? 0 : null,
+                    returnedToDepot: Boolean(completedStops && owner === "sam"),
+                    completedTravel: [],
+                    remainingRoute: owner === "sam" ? [[depot.position, delivery.position], [delivery.position, depot.position]] : []}
             ],
             events: [
                 ...(started ? [{elapsedMillis: 0, message: "Shift started."}] : []),
@@ -85,15 +106,21 @@ function dispatchFixture() {
                     message: "Alex resumed after the road closure."}] : []),
                 ...(breakdown ? [{elapsedMillis, type: "INCIDENT_OCCURRED",
                     message: "Alex became unavailable after a vehicle breakdown."}] : []),
-                ...(completedStops ? [{elapsedMillis: 240000, message: "Alex completed Library."},
-                    {elapsedMillis: 300000, message: "Alex returned to the depot."}] : [])
-            ],
+                ...operationalEvents,
+                ...(completedStops ? [{elapsedMillis: elapsedMillis - 60000, message: (owner === "sam" ? "Sam" : "Alex") + " completed Library."},
+                    {elapsedMillis, message: (owner === "sam" ? "Sam" : "Alex") + " returned to the depot."}] : [])
+            ].map((event, index) => ({...event, id: index + 1})),
             summary: finished ? {elapsedMillis, completedStops, totalStops: 1, totalDriveMillis: 120000,
                 totalServiceMillis: 180000, totalDistanceMeters: 800, driversReturned: completedStops, driverCount: 2,
-                outcome: breakdown ? "INCOMPLETE" : "COMPLETE", plannedCompletionMillis: 300000,
+                outcome: completedStops && !breakdown ? "COMPLETE" : "INCOMPLETE", plannedCompletionMillis: 300000,
                 undeliveredStops: 1 - completedStops, unavailableDrivers: Number(breakdown), incidentCount: incidents.length,
                 incidentsByType: Object.fromEntries(incidents.map(incident => [incident.type, 1])),
                 incidentDelayMillis: closureStatus ? 600000 : 0, completionDifferenceMillis: breakdown ? null : 0,
+                actualDistanceMeters: owner === "sam" ? 1100 : breakdown ? 180 : 800,
+                removedDrivers: 0, unassignedStops: Number(owner === null),
+                deliveryOutcome: completedStops ? "COMPLETE" : "INCOMPLETE", fleetOutcome: breakdown ? "INCOMPLETE" : "COMPLETE",
+                interventionCount: operationalEvents.length, uniqueReassignedDeliveries: Number(owner === "sam"),
+                reassignmentOperations: Number(owner === "sam"),
                 preset, seed, forcedIncident: null} : null
         };
     };
@@ -117,9 +144,44 @@ function dispatchFixture() {
                 closed++;
                 return response.writeHead(204).end();
             }
+            if (path.includes("/interventions/")) {
+                const change = await payload();
+                const action = path.split("/").at(-1);
+                interventions.push(action);
+                if (change.revision !== revision) return json({detail: "This intervention preview is stale."}, 409);
+                if (action === "preview") {
+                    if (routeFailure) {
+                        routeFailure = false;
+                        return json({detail: "Road routing is temporarily unavailable."}, 502);
+                    }
+                    assert.deepEqual(change.deliveryIds, [delivery.id]);
+                    assert.equal(change.sourceDriverId, owner);
+                    const drivers = change.receivingDriverId
+                        ? [{driverId: "sam", name: "Sam", currentRemainingCount: 0, proposedRemainingCount: 1,
+                            currentEstimatedCompletionMillis: 0, revisedEstimatedCompletionMillis: 900000,
+                            distanceDeltaMeters: 900, travelDeltaMillis: 120000}]
+                        : [{driverId: "alex", name: "Alex", currentRemainingCount: 1, proposedRemainingCount: 0,
+                            currentEstimatedCompletionMillis: null, revisedEstimatedCompletionMillis: null,
+                            distanceDeltaMeters: 0, travelDeltaMillis: 0}];
+                    preview = {...change, id: "preview-" + ++nextPreview, deliveries: [delivery], drivers,
+                        revisedFleetCompletionMillis: change.receivingDriverId ? 900000 : null, warnings: []};
+                    return json(preview);
+                }
+                assert.equal(change.previewId, preview.id);
+                if (action === "confirm") {
+                    owner = preview.receivingDriverId;
+                    operationalEvents.push({elapsedMillis, type: "ROUTE_MODIFIED",
+                        message: owner ? "Sam's route was updated." : "Library moved to the unassigned queue."});
+                    if (owner) status = "PAUSED";
+                    revision++;
+                }
+                preview = undefined;
+                return json(snapshot());
+            }
             if (path.endsWith("/commands")) {
-                const {command, speed: selected, preset: requestedPreset, seed: requestedSeed} = await payload();
+                const {command, speed: selected, preset: requestedPreset, seed: requestedSeed, incidentId} = await payload();
                 commands.push(command);
+                revision++;
                 switch (command) {
                     case "START":
                     case "RESUME": status = "RUNNING"; break;
@@ -130,6 +192,9 @@ function dispatchFixture() {
                         speed = 1;
                         closureStatus = null;
                         breakdown = false;
+                        acknowledgedAtMillis = null;
+                        owner = "alex";
+                        operationalEvents.splice(0);
                         break;
                     case "SET_SPEED": speed = selected; break;
                     case "CONFIGURE_INCIDENTS":
@@ -141,6 +206,12 @@ function dispatchFixture() {
                         assert.equal(status, "READY");
                         seed = "9876";
                         break;
+                    case "ACKNOWLEDGE_INCIDENT":
+                        assert.equal(incidentId, 2);
+                        acknowledgedAtMillis = elapsedMillis;
+                        operationalEvents.push({elapsedMillis, type: "INCIDENT_ACKNOWLEDGED", message: "Breakdown acknowledged."});
+                        break;
+                    case "END_SHIFT": status = "COMPLETED"; break;
                     default: assert.fail("Unexpected command " + command);
                 }
             } else {
@@ -153,11 +224,13 @@ function dispatchFixture() {
         obstruct() { elapsedMillis = 30000; closureStatus = "ACTIVE"; },
         waitAtObstruction() { elapsedMillis = 60000; },
         recover() { elapsedMillis = 630000; closureStatus = "RESOLVED"; },
-        breakDown() { elapsedMillis = 650000; breakdown = true; status = "COMPLETED"; },
+        breakDown() { elapsedMillis = 650000; breakdown = true; status = "INTERVENTION_REQUIRED"; revision++; },
+        failRoute() { routeFailure = true; },
+        finishRecovery() { elapsedMillis = 900000; status = "COMPLETED"; },
         get loads() { return loads; },
         get reads() { return reads; },
         get closed() { return closed; },
-        commands
+        commands, interventions
     };
 }
 
@@ -285,6 +358,10 @@ test("Dispatch reports disruptions without repeating notifications and explains 
     assert.match(await closure.innerText(), /Resolved/);
     assert.match(await page.locator("#dispatch-events").innerText(), /resumed after the road closure/);
     fixture.breakDown();
+    await expectText(page, "#shift-status", "Intervention required");
+    assert.match(await page.locator("#shift-intervention-status").innerText(), /standstill/);
+    page.once("dialog", dialog => dialog.accept());
+    await page.getByRole("button", {name: "End shift"}).click();
     await expectText(page, "#shift-status", "Incomplete");
     assert.match(await center.innerText(), /Vehicle breakdown/);
     assert.match(await center.innerText(), /Requires intervention/);
@@ -311,5 +388,84 @@ test("Dispatch reports disruptions without repeating notifications and explains 
     await expectText(page, "#incident-counts", "0 active · 0 resolved");
     assert.equal(await page.locator("#incident-preset").inputValue(), "STRESS_TEST");
     assert.equal(await center.locator("li").count(), 0);
+    assert.deepEqual(errors, []);
+});
+
+test("Dispatch previews, cancels, and confirms assignments while preserving the clock and map viewport", {timeout: 25000}, async context => {
+    const fixture = dispatchFixture();
+    const {page, errors} = await openDispatch(context, fixture);
+    await page.getByRole("button", {name: "Start", exact: true}).click();
+    await expectText(page, "#shift-status", "Running");
+    fixture.move();
+    await expectText(page, "#shift-clock", "00:00:30");
+    const alex = page.locator(".dispatch-driver-card").filter({hasText: "Alex"});
+    await alex.getByRole("button", {name: "Manage assignments for Alex"}).click();
+    const modal = page.getByRole("dialog", {name: "Manage assignments"});
+    await modal.waitFor();
+    await expectText(page, "#shift-status", "Paused");
+    await modal.getByRole("button", {name: "Cancel"}).click();
+    await expectText(page, "#shift-clock", "00:00:30");
+    await page.getByRole("button", {name: "Resume", exact: true}).click();
+    fixture.breakDown();
+    await expectText(page, "#shift-status", "Intervention required");
+    await page.getByRole("button", {name: "Zoom in"}).click();
+    const marker = page.locator(".dispatch-shift-marker[title=Alex]");
+    await page.waitForFunction(() => !document.querySelector(".leaflet-zoom-anim"));
+    const markerPosition = await marker.evaluate(element => element.style.transform);
+    const incident = page.locator("#dispatch-incidents li").filter({hasText: "Vehicle breakdown"});
+    const alert = page.locator('.toast[data-kind="warning"]').filter({hasText: /breakdown/i});
+    await alert.getByRole("button", {name: "Dismiss notification"}).click();
+    await incident.getByRole("button", {name: "Acknowledge"}).click();
+    await incident.getByText(/Acknowledged/).waitFor();
+    assert.equal(await alex.getAttribute("data-state"), "unavailable");
+    assert.equal(await alert.count(), 0);
+    await incident.getByRole("button", {name: "Manage assignments"}).click();
+    await modal.getByLabel("Select all").check();
+    await modal.getByLabel("Receiving driver or queue").selectOption("queue");
+    fixture.failRoute();
+    await modal.getByRole("button", {name: "Preview change"}).click();
+    await expectText(page, "#assignment-message", "Road routing is temporarily unavailable.");
+    assert.equal(await page.locator("#dispatch-unassigned").isVisible(), false);
+    assert.match(await alex.innerText(), /Undelivered · Library/);
+    await modal.getByRole("button", {name: "Preview change"}).click();
+    await modal.getByRole("table").waitFor();
+    assert.match(await modal.getByRole("table").innerText(), /1 → 0/);
+    const pausedReads = fixture.reads;
+    await modal.getByRole("button", {name: "Cancel"}).click();
+    await modal.waitFor({state: "hidden"});
+    assert.equal(await page.locator("#dispatch-unassigned").isVisible(), false);
+    await expectText(page, "#shift-clock", "00:10:50");
+    assert.equal(fixture.reads, pausedReads);
+
+    await incident.getByRole("button", {name: "Manage assignments"}).click();
+    await modal.getByLabel("Select all").check();
+    await modal.getByLabel("Receiving driver or queue").selectOption("queue");
+    await modal.getByRole("button", {name: "Preview change"}).click();
+    await modal.getByRole("button", {name: "Confirm change"}).click();
+    const queue = page.locator("#dispatch-unassigned");
+    await queue.waitFor();
+    await page.locator('.map-stop-marker[title="Unassigned · Library"]').waitFor();
+    await queue.getByRole("button", {name: "Assign deliveries"}).click();
+    await modal.getByLabel("Select all").check();
+    await modal.getByLabel("Receiving driver or queue").selectOption("sam");
+    await modal.getByRole("button", {name: "Preview change"}).click();
+    await modal.getByText("Revised fleet estimate").waitFor();
+    assert.match(await modal.getByRole("table").innerText(), /Sam.*0 → 1.*00:15:00.*\+00:02:00/s);
+    await modal.getByRole("button", {name: "Confirm change"}).click();
+    await expectText(page, "#shift-status", "Paused");
+    await page.locator('.map-stop-marker[title="Sam · Stop 1 · Library"]').waitFor();
+    assert.equal(await marker.evaluate(element => element.style.transform), markerPosition);
+    assert.equal(await page.locator(".dispatch-completed-route").count(), 1);
+    assert.equal(await page.locator(".driver-route").count(), 3);
+    assert.equal(await queue.isVisible(), false);
+    assert.equal(await fixture.reads, pausedReads);
+    await page.getByRole("button", {name: "Resume", exact: true}).click();
+    fixture.finishRecovery();
+    await expectText(page, "#shift-status", "Completed");
+    await expectText(page, "#summary-deliveries", "1 / 1");
+    await expectText(page, "#summary-outcome", "Deliveries complete");
+    assert.match(await page.locator("#summary-returns").innerText(), /1 driver returned \(Sam\).*Fleet recovery incomplete/);
+    assert.match(await page.locator("#dispatch-events").innerText(), /Shift started.*Breakdown acknowledged.*Sam's route was updated.*Sam completed Library/s);
+    assert.deepEqual(fixture.interventions, ["preview", "preview", "cancel", "preview", "confirm", "preview", "confirm"]);
     assert.deepEqual(errors, []);
 });

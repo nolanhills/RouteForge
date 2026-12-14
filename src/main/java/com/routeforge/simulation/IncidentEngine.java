@@ -1,6 +1,7 @@
 package com.routeforge.simulation;
 
 import com.routeforge.simulation.IncidentConfig.Rule;
+import com.routeforge.provider.GeoPoint;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,6 +49,18 @@ public final class IncidentEngine {
             legStart = legEnd;
         }
         return new DriverSchedule(false, legs);
+    }
+
+    /** Replacement edges get edge-level rolls only. Driver-level rolls are fixed at shift start. */
+    List<ScheduledIncident> replacementLeg(UUID driverId, GeoPoint origin, UUID destinationId, long driveMillis) {
+        if (driveMillis == 0) return List.of();
+        SplittableRandom random = new SplittableRandom(seed ^ driverId.getMostSignificantBits());
+        random = new SplittableRandom(random.nextLong() ^ driverId.getLeastSignificantBits());
+        random = new SplittableRandom(random.nextLong() ^ Double.doubleToLongBits(origin.latitude()));
+        random = new SplittableRandom(random.nextLong() ^ Double.doubleToLongBits(origin.longitude()));
+        random = new SplittableRandom(random.nextLong() ^ destinationId.getMostSignificantBits());
+        random = new SplittableRandom(random.nextLong() ^ destinationId.getLeastSignificantBits());
+        return scheduleLeg(0, driveMillis, random.split(), random.split(), random.split(), -1, -1);
     }
 
     private List<ScheduledIncident> scheduleLeg(long start, long end, SplittableRandom trafficRandom,

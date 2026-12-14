@@ -18,11 +18,16 @@
     background: var(--success-soft); color: var(--success);
 }
 #shift-status[data-state="paused"] { background: var(--amber-soft); color: var(--amber); }
+#shift-status[data-state="intervention_required"] { background: var(--amber-soft); color: var(--amber); }
+.dispatch-shift-notice {
+    grid-column: 1 / -1; padding: 7px 10px; border-radius: 7px;
+    background: var(--amber-soft); color: var(--amber); font-size: 12px;
+}
 #shift-status[data-state="incomplete"], #summary-outcome[data-state="incomplete"] {
     background: var(--danger-soft); color: var(--danger);
 }
 .dispatch-controls { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
-.dispatch-actions { display: flex; gap: 7px; }
+.dispatch-actions { display: flex; flex-wrap: wrap; gap: 7px; }
 #shift-action { min-width: 96px; }
 .dispatch-speeds { margin: 0; }
 .dispatch-speeds button { min-width: 34px; }
@@ -57,7 +62,7 @@
 .dispatch-map .map-heading-text > div { min-width: 0; overflow-wrap: anywhere; }
 .dispatch-shift-marker .map-pin { position: relative; width: 32px; height: 32px; border-width: 2.5px; }
 .dispatch-shift-marker .icon { width: 16px; height: 16px; }
-.dispatch-shift-marker :is([data-state="delayed"], [data-state="immobilized"], [data-state="unavailable"])::after {
+.dispatch-shift-marker :is([data-state="delayed"], [data-state="immobilized"], [data-state="unavailable"], [data-state="removed"])::after {
     position: absolute; top: -4px; right: -5px; display: grid; place-items: center;
     width: 15px; height: 15px; border: 1px solid white; border-radius: 50%;
     background: var(--amber); color: white; font-size: 10px; line-height: 1; font-weight: 750;
@@ -65,6 +70,7 @@
 .dispatch-shift-marker [data-state="delayed"]::after { content: "!"; }
 .dispatch-shift-marker [data-state="immobilized"]::after { content: "Ⅱ"; }
 .dispatch-shift-marker [data-state="unavailable"]::after { content: "×"; background: var(--danger); }
+.dispatch-shift-marker [data-state="removed"]::after { content: "–"; background: #596679; }
 .dispatch-sidebar { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
 .dispatch-side-panel { padding: 12px; min-height: 0; display: flex; flex-direction: column; }
 .dispatch-side-heading { display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 9px; }
@@ -91,6 +97,7 @@
     color: var(--danger); background: var(--danger-soft);
 }
 .dispatch-driver-heading [data-state="finished"] { color: var(--success); background: var(--success-soft); }
+.dispatch-driver-heading [data-state="removed"] { color: #455061; background: #e8edf5; }
 .dispatch-destination, .dispatch-driver-metrics, .dispatch-driver-incident, .dispatch-driver-outstanding {
     font-size: 11px; line-height: 1.35; color: var(--muted); overflow-wrap: anywhere;
 }
@@ -98,6 +105,10 @@
 .dispatch-driver-metrics { display: flex; gap: 3px 10px; flex-wrap: wrap; justify-content: space-between; font-variant-numeric: tabular-nums; }
 .dispatch-driver-incident { font-weight: 650; color: var(--amber); }
 .dispatch-driver-card[data-state="unavailable"] .dispatch-driver-incident { color: var(--danger); }
+.dispatch-manage { justify-self: start; align-self: flex-start; }
+.dispatch-incident-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; color: var(--muted); }
+.dispatch-incident-actions:empty { display: none; }
+.dispatch-sidebar .text-button { font-size: 11px; }
 .dispatch-incident-center { min-height: 60px; }
 .dispatch-incident-counts { font-size: 11px; color: var(--muted); text-align: right; }
 .dispatch-incident-list { border-top: 1px solid var(--line); max-height: clamp(90px, 22vh, 205px); }
@@ -109,6 +120,7 @@
 .dispatch-incident-list [data-state="resolved"], #summary-outcome[data-state="complete"] {
     color: var(--success); background: var(--success-soft);
 }
+.dispatch-incident-list [data-state="interrupted"] { color: #455061; background: #e8edf5; }
 .dispatch-log { flex: 1; min-height: 106px; }
 .dispatch-events { border-top: 1px solid var(--line); }
 .dispatch-events li {
@@ -127,6 +139,31 @@
 .shift-totals dd { margin-top: 3px; font-size: 13px; font-weight: 720; font-variant-numeric: tabular-nums; }
 .dispatch-plan-choice { width: 100%; min-height: 43px; justify-content: space-between; text-align: left; white-space: normal; overflow-wrap: anywhere; }
 .dispatch-page .toast[data-kind="warning"] { --toast-color: var(--amber); --toast-tint: var(--amber-soft); }
+#dispatch-assignments-dialog { width: min(660px, calc(100% - 28px)); }
+#dispatch-assignments-dialog .dialog-actions { flex-wrap: wrap; }
+#assignment-remove { margin-inline-end: auto; color: var(--danger); font-size: 12px; }
+#assignment-selection, #assignment-preview { font-size: 13px; }
+#assignment-recipient {
+    display: block; width: 100%; min-height: 35px; margin-top: 4px; padding: 4px 8px;
+    border: 1px solid var(--line); border-radius: 7px; background: var(--surface);
+}
+.assignment-deliveries {
+    display: grid; gap: 2px; max-height: 200px; overflow-y: auto; scrollbar-width: thin;
+    margin: 6px 0 10px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px;
+}
+.assignment-choice { display: flex; align-items: center; gap: 6px; min-height: 22px; overflow-wrap: anywhere; }
+.assignment-choice small { margin-inline-start: auto; color: var(--muted); }
+.assignment-choice input { accent-color: var(--accent); }
+#assignment-preview { display: grid; gap: 7px; overflow-wrap: anywhere; }
+#assignment-preview p { margin-top: 0; }
+.assignment-preview-scroll { overflow-x: auto; }
+.assignment-preview-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.assignment-preview-table :is(th, td) {
+    text-align: left; padding: 6px 5px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums;
+}
+.assignment-preview-table td { white-space: nowrap; }
+.assignment-warning { color: var(--amber); margin: 0; padding: 7px 9px; border-radius: 7px; background: var(--amber-soft); }
+ul.assignment-warning { padding-inline-start: 24px; }
 
 @media (max-width: 1050px) {
     .dispatch-toolbar { gap: 10px 14px; }

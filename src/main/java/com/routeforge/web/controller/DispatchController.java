@@ -3,11 +3,19 @@ package com.routeforge.web.controller;
 import com.routeforge.application.dispatch.DispatchScenarios;
 import com.routeforge.application.dispatch.DispatchSessions;
 import com.routeforge.application.dispatch.DispatchSessions.Command;
+import com.routeforge.application.dispatch.DispatchSessions.CommandOptions;
+import com.routeforge.domain.plan.PlanContent;
+import com.routeforge.simulation.DispatchSimulation.Action;
+import com.routeforge.simulation.DispatchSimulation.Preview;
+import com.routeforge.simulation.DispatchSimulation.PreviewRequest;
 import com.routeforge.simulation.DispatchSimulation.Snapshot;
 import com.routeforge.simulation.IncidentConfig.Preset;
 import com.routeforge.simulation.IncidentEngine.Type;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Positive;
+import jakarta.validation.constraints.PositiveOrZero;
+import jakarta.validation.constraints.Size;
 import org.springframework.http.CacheControl;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -60,8 +68,31 @@ public class DispatchController {
             throw new IllegalArgumentException("Unknown simulation command.", error);
         }
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(sessions.command(simulationId, command, request.speed(), request.preset(),
-                        parseSeed(request.seed()), request.forcedIncident()));
+                .body(sessions.command(simulationId, command, new CommandOptions(request.speed(), request.preset(),
+                        parseSeed(request.seed()), request.forcedIncident(), request.forcedIncidentDriverId(),
+                        request.revision(), request.incidentId())));
+    }
+
+    @PostMapping("/simulations/{simulationId}/interventions/preview")
+    public ResponseEntity<Preview> preview(@PathVariable UUID simulationId,
+                                           @Valid @RequestBody InterventionRequest request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(sessions.preview(simulationId, new PreviewRequest(request.action(), request.revision(),
+                        request.sourceDriverId(), request.receivingDriverId(), request.deliveryIds())));
+    }
+
+    @PostMapping("/simulations/{simulationId}/interventions/confirm")
+    public ResponseEntity<Snapshot> confirm(@PathVariable UUID simulationId,
+                                            @Valid @RequestBody PreviewDecision request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(sessions.confirm(simulationId, request.previewId(), request.revision()));
+    }
+
+    @PostMapping("/simulations/{simulationId}/interventions/cancel")
+    public ResponseEntity<Snapshot> cancel(@PathVariable UUID simulationId,
+                                           @Valid @RequestBody PreviewDecision request) {
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(sessions.cancel(simulationId, request.previewId(), request.revision()));
     }
 
     private static Long parseSeed(String seed) {
@@ -84,5 +115,12 @@ public class DispatchController {
     public record LoadRequest(@NotNull UUID planId) {}
 
     public record CommandRequest(@NotNull String command, Integer speed, Preset preset, String seed,
-                                 Type forcedIncident) {}
+                                 Type forcedIncident, UUID forcedIncidentDriverId, @PositiveOrZero Long revision,
+                                 @Positive Integer incidentId) {}
+
+    public record InterventionRequest(@NotNull Action action, @NotNull @PositiveOrZero Long revision,
+                                      UUID sourceDriverId, UUID receivingDriverId,
+                                      @Size(max = PlanContent.MAX_STOPS) List<@NotNull UUID> deliveryIds) {}
+
+    public record PreviewDecision(@NotNull UUID previewId, @NotNull @PositiveOrZero Long revision) {}
 }

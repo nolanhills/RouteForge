@@ -35,19 +35,36 @@ export class DispatchSession {
     }
 
     async command(command, options = {}) {
+        return this.submit("/commands", {command, ...options}, snapshot => {
+            this.apply(snapshot);
+            return true;
+        });
+    }
+
+    async previewIntervention(change, onError) {
+        if (!["PAUSED", "INTERVENTION_REQUIRED"].includes(this.snapshot?.status)) return;
+        return this.submit("/interventions/preview", {...change, revision: this.snapshot.revision}, preview => preview, onError);
+    }
+
+    async finishIntervention(action, preview, onError) {
+        return this.submit("/interventions/" + action, {previewId: preview.id, revision: preview.revision}, snapshot => {
+            this.apply(snapshot);
+            return true;
+        }, onError);
+    }
+
+    async submit(path, payload, accept, onError) {
         if (this.busy || !this.id) return;
         const revision = this.begin();
         let resync = false;
         try {
-            const snapshot = await this.request(this.path + "/commands", {method: "POST", payload: {command, ...options}});
-            if (revision === this.revision) {
-                this.apply(snapshot);
-                return true;
-            }
+            const result = await this.request(this.path + path, {method: "POST", payload});
+            if (revision === this.revision) return accept(result);
         } catch (error) {
             if (revision === this.revision) {
-                this.handleError(error);
-                resync = Boolean(this.id);
+                if (onError && error.status !== 404) onError(error);
+                else this.handleError(error);
+                resync = Boolean(this.id) && (!onError || error.status === 409);
             }
         } finally {
             this.end(revision, resync);

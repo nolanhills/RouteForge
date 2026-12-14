@@ -30,6 +30,9 @@ import java.util.UUID;
 /** Calls external services on immutable plan snapshots, outside database write transactions. */
 @Service
 public class ProviderPlanningService {
+    // ORS allows up to 350 meters of waypoint snapping. Allow two more meters for coordinate rounding.
+    private static final double DISPATCH_WAYPOINT_TOLERANCE_METERS = 352;
+
     private final PlanService plans;
     private final GeographyProvider provider;
     private final boolean reuseProviderResponses;
@@ -83,6 +86,10 @@ public class ProviderPlanningService {
 
     /** Prepares route data once for the run and preserves the saved stop order and route totals. */
     public List<DispatchRoute> dispatchRoutes(SavedPlan snapshot) {
+        return prepareDispatchRoutes(snapshot).routes();
+    }
+
+    public PreparedDispatchRoutes prepareDispatchRoutes(SavedPlan snapshot) {
         var estimate = snapshot.optimization();
         if (estimate == null) {
             throw new PlanFailure(PlanFailure.Kind.OPTIMIZATION_MISSING, "Optimize this plan before loading it in Dispatch.");
@@ -98,7 +105,81 @@ public class ProviderPlanningService {
         if (!estimate.equals(current(snapshot.id(), snapshot.routingRevision()).optimization())) {
             throw staleGeometry();
         }
-        return routes;
+        return new PreparedDispatchRoutes(routes, interventionRouting(snapshot.depotId(), points, routes, original));
+    }
+
+    private InterventionRouting interventionRouting(UUID depotId, Map<UUID, GeoPoint> points,
+                                                     List<DispatchRoute> routes, TravelMatrix original) {
+        Map<GeoPoint, UUID> waypointIds = new HashMap<>();
+        points.forEach((id, point) -> registerWaypoint(waypointIds, point, id));
+        Map<DirectedLeg, DispatchLeg> prepared = new HashMap<>();
+        for (DispatchRoute route : routes) {
+            UUID originId = depotId;
+            for (DispatchLeg leg : route.legs()) {
+                prepared.put(new DirectedLeg(originId, leg.destinationId()), leg);
+                registerWaypoint(waypointIds, leg.coordinates().getFirst(), originId);
+                registerWaypoint(waypointIds, leg.coordinates().getLast(), leg.destinationId());
+                originId = leg.destinationId();
+            }
+        }
+        return (origin, destinationId) -> {
+            UUID originId = waypointIds.get(origin);
+            DispatchLeg existing = prepared.get(new DirectedLeg(originId, destinationId));
+            if (existing != null && (origin.equals(points.get(originId))
+                    || origin.equals(existing.coordinates().getFirst()))) {
+                return new DispatchLeg(destinationId, existing.driveMillis(), existing.distanceMeters(),
+                        anchorRoadStart(origin, existing.coordinates()));
+            }
+            TravelCost matrixCost = original != null && originId != null
+                    ? original.cost(originId, destinationId) : null;
+            return interventionLeg(origin, destinationId, points.get(destinationId), matrixCost);
+        };
+    }
+
+    private static void registerWaypoint(Map<GeoPoint, UUID> waypointIds, GeoPoint point, UUID id) {
+        if (!waypointIds.containsKey(point)) {
+            waypointIds.put(point, id);
+        } else if (!id.equals(waypointIds.get(point))) {
+            // Multiple stops can snap to the same point. Use directions costs if its identity is ambiguous.
+            waypointIds.put(point, null);
+        }
+    }
+
+    private DispatchLeg interventionLeg(GeoPoint origin, UUID destinationId, GeoPoint destination, TravelCost matrixCost) {
+        try {
+            requireProvider();
+            RoadLeg road = roadLegs(List.of(origin, destination)).getFirst();
+            TravelCost cost = matrixCost == null ? road.cost() : matrixCost;
+            if (origin.straightLineDistanceMeters(road.coordinates().getFirst()) > DISPATCH_WAYPOINT_TOLERANCE_METERS
+                    || destination.straightLineDistanceMeters(road.coordinates().getLast())
+                    > DISPATCH_WAYPOINT_TOLERANCE_METERS) {
+                throw new GeographyException(GeographyException.Kind.INVALID_RESPONSE,
+                        "The routing service returned a road line too far from a requested waypoint.");
+            }
+            if ((cost.distanceMeters() > 0 || !cost.driveTime().isZero())
+                    && road.coordinates().stream().allMatch(road.coordinates().getFirst()::equals)) {
+                throw invalidRoadLegs();
+            }
+            return new DispatchLeg(destinationId, cost.driveTime().toMillis(), cost.distanceMeters(),
+                    anchorRoadStart(origin, road.coordinates()));
+        } catch (GeographyException error) {
+            throw new GeographyException(error.kind(), "The assignment preview could not prepare a road route. "
+                    + error.getMessage());
+        } catch (ArithmeticException error) {
+            throw new GeographyException(GeographyException.Kind.INVALID_RESPONSE,
+                    "The assignment preview received a road travel estimate that is too large to simulate.");
+        }
+    }
+
+    private static List<GeoPoint> anchorRoadStart(GeoPoint origin, List<GeoPoint> coordinates) {
+        if (origin.equals(coordinates.getFirst())) {
+            return coordinates;
+        }
+        // Keep the current marker position when directions round or snap the routing waypoint.
+        List<GeoPoint> anchored = new ArrayList<>(coordinates.size() + 1);
+        anchored.add(origin);
+        anchored.addAll(coordinates);
+        return List.copyOf(anchored);
     }
 
     private DispatchRoute dispatchRoute(DriverRoute route, Map<UUID, GeoPoint> points, TravelMatrix original) {
@@ -305,6 +386,15 @@ public class ProviderPlanningService {
     public record DispatchRoute(UUID driverId, List<DispatchLeg> legs) {}
 
     public record DispatchLeg(UUID destinationId, long driveMillis, long distanceMeters, List<GeoPoint> coordinates) {}
+
+    public record PreparedDispatchRoutes(List<DispatchRoute> routes, InterventionRouting routing) {}
+
+    @FunctionalInterface
+    public interface InterventionRouting {
+        DispatchLeg route(GeoPoint origin, UUID destinationId);
+    }
+
+    private record DirectedLeg(UUID originId, UUID destinationId) {}
 
     private record MatrixSnapshot(TravelMatrix costs, Instant retrievedAt) {}
 }

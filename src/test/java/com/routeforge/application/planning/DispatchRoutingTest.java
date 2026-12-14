@@ -139,6 +139,62 @@ class DispatchRoutingTest {
         assertEquals(PlanFailure.Kind.STALE_MATRIX, failure.kind());
     }
 
+    @Test
+    void reusesPreparedPairsAndUsesProviderCostsFromTheActualPositionForNewPairs() {
+        var saved = saved(Instant.EPOCH);
+        when(plans.get(PLAN_ID)).thenReturn(saved);
+        when(provider.routeLegs(WAYPOINTS)).thenReturn(ROAD_LEGS);
+        var service = new ProviderPlanningService(plans, provider, false);
+        var prepared = service.prepareDispatchRoutes(saved);
+
+        assertEquals(prepared.routes().getFirst().legs().getFirst(), prepared.routing().route(DEPOT, STOP_ID));
+        assertEquals(prepared.routes().getFirst().legs().getLast(), prepared.routing().route(STOP, DEPOT_ID));
+        verify(provider).routeLegs(anyList());
+
+        var actual = new GeoPoint(40.43, -79.979995);
+        var snapped = new GeoPoint(40.43, -79.97999);
+        var returnPoints = List.of(actual, DEPOT);
+        when(provider.routeLegs(returnPoints)).thenReturn(List.of(
+                new RoadLeg(cost(12_345, 42), List.of(snapped, DEPOT))));
+        var leg = prepared.routing().route(actual, DEPOT_ID);
+        assertEquals(new ProviderPlanningService.DispatchLeg(DEPOT_ID, 12_345, 42,
+                List.of(actual, snapped, DEPOT)), leg);
+        verify(provider).routeLegs(returnPoints);
+        verify(provider, never()).matrix(anyList());
+    }
+
+    @Test
+    void rejectsAProviderRouteWithPositiveCostsAndNoMovementInItsGeometry() {
+        var saved = saved(Instant.EPOCH);
+        when(plans.get(PLAN_ID)).thenReturn(saved);
+        when(provider.routeLegs(WAYPOINTS)).thenReturn(ROAD_LEGS);
+        var service = new ProviderPlanningService(plans, provider, false);
+        var prepared = service.prepareDispatchRoutes(saved);
+        // Request a rounded origin at the depot so the repeated vertex passes waypoint matching.
+        List<GeoPoint> nearby = List.of(new GeoPoint(40.43001, -79.98), DEPOT);
+        when(provider.routeLegs(nearby)).thenReturn(List.of(new RoadLeg(cost(1_000, 100), List.of(DEPOT, DEPOT))));
+
+        var failure = assertThrows(GeographyException.class,
+                () -> prepared.routing().route(nearby.getFirst(), DEPOT_ID));
+        assertEquals(GeographyException.Kind.INVALID_RESPONSE, failure.kind());
+    }
+
+    @Test
+    void rejectsNewRoadGeometryThatDoesNotReachTheRequestedWaypoints() {
+        var saved = saved(Instant.EPOCH);
+        when(plans.get(PLAN_ID)).thenReturn(saved);
+        when(provider.routeLegs(WAYPOINTS)).thenReturn(ROAD_LEGS);
+        var service = new ProviderPlanningService(plans, provider, false);
+        var prepared = service.prepareDispatchRoutes(saved);
+        List<GeoPoint> requested = List.of(OUTBOUND_CORNER, DEPOT);
+        when(provider.routeLegs(requested)).thenReturn(List.of(
+                new RoadLeg(cost(5_000, 100), List.of(STOP, RETURN_CORNER))));
+
+        var failure = assertThrows(GeographyException.class,
+                () -> prepared.routing().route(OUTBOUND_CORNER, DEPOT_ID));
+        assertEquals(GeographyException.Kind.INVALID_RESPONSE, failure.kind());
+    }
+
     private static SavedPlan saved(Instant retrievedAt) {
         return new SavedPlan(PLAN_ID, DEPOT_ID, CONTENT, 0, Instant.EPOCH, Instant.EPOCH,
                 new SavedPlan.Estimate(PROVIDER, retrievedAt, Instant.EPOCH, RESULT));

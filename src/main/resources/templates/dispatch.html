@@ -60,6 +60,7 @@
                 <button type="button" id="shift-reset" class="button button-plain" disabled>
                     <span data-icon="reset" aria-hidden="true"></span> Reset
                 </button>
+                <button type="button" id="shift-end" class="button button-plain" hidden>End shift</button>
             </div>
             <div id="shift-speeds" class="segment-control dispatch-speeds" role="group" aria-label="Simulation speed">
                 <button type="button" data-speed="1" aria-pressed="true" disabled>1×</button>
@@ -108,8 +109,13 @@
                     <option value="SICK_DRIVER">Driver called in sick</option>
                     <option value="VEHICLE_BREAKDOWN">Vehicle breakdown</option>
                 </select>
+                <label for="forced-incident-driver">Affected driver</label>
+                <select id="forced-incident-driver" disabled>
+                    <option value="">All eligible drivers</option>
+                </select>
             </div>
         </div>
+        <p id="shift-intervention-status" class="dispatch-shift-notice" role="status" hidden></p>
     </section>
 
     <div class="dispatch-grid">
@@ -152,8 +158,13 @@
                     <div><dt>Planned fleet distance</dt><dd id="summary-distance"></dd></div>
                     <div><dt>Planned fleet drive</dt><dd id="summary-driving"></dd></div>
                     <div><dt>Planned fleet service</dt><dd id="summary-service"></dd></div>
+                    <div><dt>Actual fleet distance</dt><dd id="summary-actual-distance"></dd></div>
+                    <div><dt>Unassigned deliveries</dt><dd id="summary-unassigned"></dd></div>
                     <div><dt>Incidents</dt><dd id="summary-incidents"></dd></div>
                     <div><dt>Incident delay (driver-min)</dt><dd id="summary-delay"></dd></div>
+                    <div><dt>Dispatcher interventions</dt><dd id="summary-interventions"></dd></div>
+                    <div><dt>Unique reassigned deliveries</dt><dd id="summary-unique-reassigned"></dd></div>
+                    <div><dt>Reassignment operations</dt><dd id="summary-reassignments"></dd></div>
                 </dl>
                 <p class="shift-summary-detail" id="summary-incident-breakdown" hidden></p>
                 <p class="shift-summary-detail" id="summary-settings"></p>
@@ -168,6 +179,14 @@
                 </div>
                 <p class="empty-text" id="dispatch-drivers-empty">Load a plan to see its drivers.</p>
                 <ul id="dispatch-driver-list" class="dispatch-driver-list"></ul>
+            </section>
+            <section id="dispatch-unassigned" class="dispatch-side-panel panel" aria-labelledby="dispatch-unassigned-title" hidden>
+                <div class="dispatch-side-heading">
+                    <h2 id="dispatch-unassigned-title"><span data-icon="pin" aria-hidden="true"></span> Unassigned deliveries</h2>
+                    <span class="count" id="dispatch-unassigned-count"></span>
+                </div>
+                <p class="dispatch-driver-outstanding" id="dispatch-unassigned-list"></p>
+                <button type="button" id="dispatch-assign-queue" class="text-button dispatch-manage">Assign deliveries</button>
             </section>
             <section class="dispatch-side-panel dispatch-incident-center panel" aria-labelledby="dispatch-incidents-title">
                 <div class="dispatch-side-heading">
@@ -196,6 +215,38 @@
         </button>
     </div>
     <div class="dialog-body" id="dispatch-plans" aria-live="polite"></div>
+</dialog>
+<dialog id="dispatch-assignments-dialog" aria-labelledby="dispatch-assignments-title">
+    <div class="dialog-heading">
+        <div>
+            <h2 id="dispatch-assignments-title">Manage assignments</h2>
+            <p id="assignment-source"></p>
+        </div>
+        <button type="button" id="assignment-close" class="icon-button" aria-label="Close assignment management">
+            <span data-icon="close" aria-hidden="true"></span>
+        </button>
+    </div>
+    <div class="dialog-body">
+        <div id="assignment-selection">
+            <div class="dispatch-section-line">
+                <strong>Outstanding deliveries</strong>
+                <label class="assignment-choice"><input type="checkbox" id="assignment-select-all"> Select all</label>
+            </div>
+            <div id="assignment-deliveries" class="assignment-deliveries"></div>
+            <label for="assignment-recipient">Receiving driver or queue</label>
+            <select id="assignment-recipient"></select>
+            <p id="assignment-removal-hint" class="dialog-message" hidden></p>
+        </div>
+        <section id="assignment-preview" aria-label="Intervention preview" hidden></section>
+        <p class="dialog-message" id="assignment-message" role="status" hidden></p>
+    </div>
+    <div class="dialog-actions">
+        <button type="button" id="assignment-remove" class="text-button">Preview driver removal</button>
+        <button type="button" id="assignment-back" class="button button-plain" hidden>Back</button>
+        <button type="button" id="assignment-cancel" class="button button-plain">Cancel</button>
+        <button type="button" id="assignment-review" class="button button-primary" disabled>Preview change</button>
+        <button type="button" id="assignment-confirm" class="button button-primary" hidden>Confirm change</button>
+    </div>
 </dialog>
 <noscript><p class="noscript">Enable JavaScript to use RouteForge Dispatch.</p></noscript>
 </body>

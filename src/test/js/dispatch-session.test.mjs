@@ -152,3 +152,49 @@ test("announces an incident once across polls and allows notifications again aft
     assert.deepEqual(newIncidents([resolved, next], [resolved]), [next]);
     assert.deepEqual(newIncidents([active], []), [active]);
 });
+
+test("previews and cancels without advancing the clock or replacing the current snapshot", async () => {
+    const paused = {...state("PAUSED", 15000), revision: 8};
+    const preview = {id: "transfer", revision: 8};
+    const {session, calls, snapshots, timers} = fixture((path, {payload} = {}) => {
+        if (path === "/simulations") return opened("shift");
+        if (path.endsWith("/preview")) return preview;
+        if (path.endsWith("/cancel") || payload.command === "PAUSE") return paused;
+        return state("RUNNING");
+    });
+    await session.load("plan");
+    await session.command("START");
+    assert.equal(await session.previewIntervention({action: "REASSIGN"}), undefined);
+    await session.command("PAUSE");
+    const change = {action: "REASSIGN", sourceDriverId: "a", receivingDriverId: "b", deliveryIds: ["two", "one"]};
+    const results = await Promise.all([session.previewIntervention(change), session.previewIntervention(change)]);
+    assert.deepEqual(results, [preview, undefined]);
+    assert.equal(snapshots.at(-1), paused);
+    assert.equal(snapshots.length, 3);
+    assert.equal(await session.finishIntervention("cancel", preview), true);
+    assert.deepEqual(calls.slice(-2).map(call => [call.path.split("/").at(-1), call.payload]), [
+        ["preview", {...change, revision: 8}], ["cancel", {previewId: "transfer", revision: 8}]
+    ]);
+    assert.equal(session.snapshot, paused);
+    assert.equal(timers.size, 0);
+});
+
+test("uses the preview revision for confirmation and resynchronizes stale workflows", async () => {
+    const current = {...state("INTERVENTION_REQUIRED", 15000), revision: 9};
+    const stale = {id: "transfer", revision: 8};
+    const {session, calls, errors, timers} = fixture((path, {method} = {}) => {
+        if (path === "/simulations") return {...opened("shift"), snapshot: current};
+        if (method === "POST") throw Object.assign(new Error("The preview is stale."), {status: 409});
+        return current;
+    });
+    await session.load("plan");
+    const modalErrors = [];
+    assert.equal(await session.finishIntervention("confirm", stale, error => modalErrors.push(error.message)), undefined);
+    await nextTask();
+    assert.deepEqual(calls[1].payload, {previewId: "transfer", revision: 8});
+    assert.equal(calls[2].path, "/simulations/shift");
+    assert.equal(session.snapshot, current);
+    assert.deepEqual(modalErrors, ["The preview is stale."]);
+    assert.deepEqual(errors, []);
+    assert.equal(timers.size, 0);
+});

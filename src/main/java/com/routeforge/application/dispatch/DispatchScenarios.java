@@ -11,6 +11,7 @@ import com.routeforge.domain.routing.DriverRoute;
 import com.routeforge.provider.GeoPoint;
 import com.routeforge.simulation.DispatchSimulation.Assignment;
 import com.routeforge.simulation.DispatchSimulation.Leg;
+import com.routeforge.simulation.DispatchSimulation.RouteResolver;
 import com.routeforge.simulation.DispatchSimulation.Scenario;
 import com.routeforge.simulation.DispatchSimulation.Stop;
 import org.springframework.stereotype.Service;
@@ -57,14 +58,19 @@ public class DispatchScenarios {
             String name = delivery.label() == null ? delivery.location().address() : delivery.label();
             stops.put(delivery.id(), stop(delivery.id(), name, delivery.location()));
         }
-        Map<UUID, DispatchRoute> routes = routing.dispatchRoutes(plan).stream()
+        var prepared = routing.prepareDispatchRoutes(plan);
+        Map<UUID, DispatchRoute> routes = prepared.routes().stream()
                 .collect(toMap(DispatchRoute::driverId, identity()));
         List<Assignment> assignments = plan.content().drivers().stream().map(driver -> new Assignment(
                 driver.id(), driver.name(), routes.get(driver.id()).legs().stream().map(leg -> new Leg(
                 stops.get(leg.destinationId()), leg.driveMillis(), leg.distanceMeters(), leg.coordinates())).toList()))
                 .toList();
+        RouteResolver routeResolver = (origin, destination) -> {
+            var leg = prepared.routing().route(origin, destination.id());
+            return new Leg(destination, leg.driveMillis(), leg.distanceMeters(), leg.coordinates());
+        };
         return new PreparedScenario(new Scenario(plan.id(), plan.content().name(), depot, assignments),
-                routing.routingAttribution());
+                routing.routingAttribution(), routeResolver);
     }
 
     private static void validateAssignments(SavedPlan plan) {
@@ -103,5 +109,5 @@ public class DispatchScenarios {
 
     public record PlanOption(UUID id, String name) {}
 
-    public record PreparedScenario(Scenario scenario, String attribution) {}
+    public record PreparedScenario(Scenario scenario, String attribution, RouteResolver routeResolver) {}
 }
